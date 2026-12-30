@@ -41,7 +41,7 @@
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const API_TOKEN = URL_PARAMS.get("token") || "";
   const IS_PREVIEW_PARAM = URL_PARAMS.get("preview") === "1";
-  const APP_VERSION = "1.0.11";
+  const APP_VERSION = "1.0.12";
   const GITHUB_REPO = "dhyanbirprofessional-svg/LedgerFlow";
 
   let isDesktopHost = false;
@@ -2192,6 +2192,7 @@
             <label class="inline-date-field"><span class="text-xs muted">To</span><input id="led-to-date" type="date" value="${curEndStr}" /></label>
             <button type="button" class="btn btn-secondary btn-sm" id="new-ledger-btn">+ New Ledger</button>
             <button type="button" class="btn btn-primary btn-sm" id="ai-sync-ledgers-btn">✨ AI Fetch Party Ledgers</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="export-ledger-excel-btn">📊 Export Excel</button>
             <button type="button" class="btn btn-ghost btn-sm" id="export-ledger-btn">Export CSV</button>
           </div>
         </details>
@@ -2375,6 +2376,27 @@
     if (drawChk) drawChk.onchange = applyDrawingsRule;
     const drawApply = document.getElementById("led-draw-apply-btn");
     if (drawApply) drawApply.onclick = applyDrawingsRule;
+
+    document.getElementById("export-ledger-excel-btn").onclick = () => {
+      exportLedgerExcel({
+        activeLed,
+        accFilter: ledgerAccountFilter,
+        label,
+        curStartStr,
+        curEndStr,
+        openingBal,
+        closingBal,
+        drRows,
+        crRows,
+        consolidatedDrawingsDr,
+        consolidatedDrawingsCr,
+        drTxSum,
+        crTxSum,
+        balancedTotal,
+        inRange,
+        isRowInflow
+      });
+    };
 
     document.getElementById("export-ledger-btn").onclick = () => {
       const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -8383,6 +8405,459 @@
     a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  /**
+   * Triggers a binary file download on desktop/browser or saves via the Android base64 bridge.
+   */
+  function downloadBinaryFile(filename, uint8Array, mime) {
+    const bytes = uint8Array instanceof Uint8Array ? uint8Array : new Uint8Array(uint8Array);
+    if (window.LedgerFlowAndroid && typeof window.LedgerFlowAndroid.saveExportFileBase64 === "function") {
+      try {
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        window.LedgerFlowAndroid.saveExportFileBase64(filename, mime || "application/octet-stream", btoa(bin));
+        return;
+      } catch (_) {}
+    }
+    const blob = new Blob([bytes], { type: mime || "application/octet-stream" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  const XLSX_CRC32_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32Bytes(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = XLSX_CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  /**
+   * Packs UTF-8 file entries into a valid STORE-mode ZIP archive (used for native .xlsx export).
+   */
+  function buildZipStore(entries) {
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBytes = enc.encode(entry.name);
+      const dataBytes = entry.data instanceof Uint8Array ? entry.data : enc.encode(String(entry.data || ""));
+      const crc = crc32Bytes(dataBytes);
+      const size = dataBytes.length;
+
+      const lfh = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(lfh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, 0, true);
+      lv.setUint16(12, 0x5421, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      lfh.set(nameBytes, 30);
+      localParts.push(lfh, dataBytes);
+
+      const cdh = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(cdh.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0x5421, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      cdh.set(nameBytes, 46);
+      centralParts.push(cdh);
+
+      offset += lfh.length + size;
+    }
+
+    let cdSize = 0;
+    for (const c of centralParts) cdSize += c.length;
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    const out = new Uint8Array(offset + cdSize + eocd.length);
+    let pos = 0;
+    for (const p of localParts) { out.set(p, pos); pos += p.length; }
+    for (const p of centralParts) { out.set(p, pos); pos += p.length; }
+    out.set(eocd, pos);
+    return out;
+  }
+
+  function xlsxXmlEsc(str) {
+    return String(str ?? "")
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  function xlsxColRef(colIdx) {
+    let n = colIdx + 1;
+    let s = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  function sanitizeXlsxSheetName(name, fallback = "Sheet1") {
+    const cleaned = String(name || "").replace(/[\\/?*\[\]:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 31);
+    return cleaned || fallback;
+  }
+
+  function buildXlsxCellXml(ref, cell) {
+    const sAttr = cell && cell.s !== undefined ? ` s="${cell.s}"` : "";
+    if (!cell || (cell.v === undefined || cell.v === null || cell.v === "") && !cell.f) {
+      return sAttr ? `<c r="${ref}"${sAttr}/>` : "";
+    }
+    if (cell.f) {
+      const valTag = (cell.v !== undefined && cell.v !== null && cell.v !== "") ? `<v>${Number(cell.v)}</v>` : "";
+      return `<c r="${ref}"${sAttr}><f>${xlsxXmlEsc(cell.f)}</f>${valTag}</c>`;
+    }
+    if (cell.t === "n" || (typeof cell.v === "number" && isFinite(cell.v))) {
+      return `<c r="${ref}"${sAttr}><v>${Number(cell.v)}</v></c>`;
+    }
+    return `<c r="${ref}" t="inlineStr"${sAttr}><is><t xml:space="preserve">${xlsxXmlEsc(cell.v)}</t></is></c>`;
+  }
+
+  /**
+   * Builds a multi-sheet OOXML (.xlsx) workbook with accounting number formatting and borders.
+   */
+  function buildXlsxWorkbook(sheets, currencyCode = "INR") {
+    const numFmtCode = currencyCode === "INR"
+      ? "[>=10000000]##\\,##\\,##\\,##0.00;[>=100000]##\\,##\\,##0.00;#,##0.00"
+      : "#,##0.00";
+
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="164" formatCode="${xlsxXmlEsc(numFmtCode)}"/>
+  </numFmts>
+  <fonts count="3">
+    <font><sz val="11"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+    <font><b/><sz val="12"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+    <font><b/><sz val="11"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+  </fills>
+  <borders count="5">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FF000000"/></left>
+      <right style="thin"><color rgb="FF000000"/></right>
+      <top style="thin"><color rgb="FF000000"/></top>
+      <bottom style="thin"><color rgb="FF000000"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF000000"/></left>
+      <right style="thin"><color rgb="FF000000"/></right>
+      <top/><bottom/>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF000000"/></left>
+      <right style="thin"><color rgb="FF000000"/></right>
+      <top style="thin"><color rgb="FF000000"/></top>
+      <bottom style="double"><color rgb="FF000000"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="10">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="3" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="2" fillId="0" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="2" borderId="4" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="4" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="4" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+    const entries = [
+      {
+        name: "[Content_Types].xml",
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${sheets.map((_, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("\n  ")}
+</Types>`
+      },
+      {
+        name: "_rels/.rels",
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`
+      },
+      {
+        name: "xl/workbook.xml",
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${sheets.map((s, idx) => `<sheet name="${xlsxXmlEsc(sanitizeXlsxSheetName(s.name, "Sheet" + (idx + 1)))}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`).join("\n    ")}
+  </sheets>
+  <calcPr calcId="191029" fullCalcOnLoad="1"/>
+</workbook>`
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheets.map((_, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`).join("\n  ")}
+  <Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`
+      },
+      { name: "xl/styles.xml", data: stylesXml }
+    ];
+
+    sheets.forEach((sheet, idx) => {
+      const colsXml = (sheet.colWidths && sheet.colWidths.length)
+        ? `<cols>${sheet.colWidths.map((w, ci) => `<col min="${ci + 1}" max="${ci + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>`
+        : "";
+      const rowsXml = sheet.rows.map((rCells, rIdx) => {
+        const rNum = rIdx + 1;
+        const htAttr = sheet.rowHeights && sheet.rowHeights[rNum] ? ` ht="${sheet.rowHeights[rNum]}" customHeight="1"` : "";
+        const cellsXml = rCells.map((cell, cIdx) => buildXlsxCellXml(xlsxColRef(cIdx) + rNum, cell)).filter(Boolean).join("");
+        return `<row r="${rNum}"${htAttr}>${cellsXml}</row>`;
+      }).join("");
+      const mergesXml = (sheet.merges && sheet.merges.length)
+        ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>`
+        : "";
+      const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+  <sheetViews><sheetView workbookViewId="0" showGridLines="1"/></sheetViews>
+  <sheetFormatPr defaultRowHeight="19"/>
+  ${colsXml}
+  <sheetData>${rowsXml}</sheetData>
+  ${mergesXml}
+  <pageSetup orientation="${sheet.landscape ? "landscape" : "portrait"}" fitToWidth="1" fitToHeight="0"/>
+</worksheet>`;
+      entries.push({ name: `xl/worksheets/sheet${idx + 1}.xml`, data: sheetXml });
+    });
+
+    return buildZipStore(entries);
+  }
+
+  /**
+   * Exports the active Bank/Party T-Account ledger as a formatted Excel (.xlsx) workbook
+   * matching classic side-by-side Particulars / Amount (Dr. | Cr.) accounting layout.
+   */
+  function exportLedgerExcel(ctx) {
+    const baseCur = state.settings.currency || "INR";
+    const curSym = CURRENCIES[baseCur]?.symbol || baseCur;
+    const accObj = ctx.accFilter && ctx.accFilter !== "all" ? getAcc(ctx.accFilter) : null;
+    let titleText = "";
+    if (ctx.activeLed) {
+      titleText = accObj ? `${ctx.activeLed.name} — ${formatAccountLabel(accObj)}` : ctx.activeLed.name;
+    } else if (accObj) {
+      const bank = String(accObj.bankName || "").trim();
+      const last4 = String(accObj.accountNumberLast4 || "").trim();
+      const baseName = bank ? `${bank} ${accObj.name}` : accObj.name;
+      titleText = last4 ? `${baseName} A/c(${last4})` : baseName;
+    } else {
+      titleText = "Bank Ledger — All Bank Accounts";
+    }
+    if (ctx.label && ctx.label !== "All Time") {
+      titleText += ` (${ctx.label})`;
+    }
+
+    const leftMain = [];
+    const leftClosing = [];
+    const rightMain = [];
+    const rightClosing = [];
+
+    if (ctx.openingBal > 0.009 && !ctx.activeLed) {
+      leftMain.push({ label: "To Bal b/d", amount: Number(ctx.openingBal.toFixed(2)) });
+    }
+    if (ctx.consolidatedDrawingsDr.length) {
+      const sumDr = ctx.consolidatedDrawingsDr.reduce((s, x) => s + x.amt, 0);
+      leftMain.push({ label: "To Drawings", amount: Number(sumDr.toFixed(2)) });
+    }
+    for (const item of ctx.drRows) {
+      const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Receipt";
+      leftMain.push({ label: `To ${pName}`, amount: Number(item.amt.toFixed(2)) });
+    }
+    if (ctx.closingBal < -0.009 && !ctx.activeLed) {
+      leftClosing.push({ label: "To bal c/d", amount: Number(Math.abs(ctx.closingBal).toFixed(2)) });
+    }
+
+    if (ctx.openingBal < -0.009 && !ctx.activeLed) {
+      rightMain.push({ label: "By Bal b/d (Overdraft)", amount: Number(Math.abs(ctx.openingBal).toFixed(2)) });
+    }
+    if (ctx.consolidatedDrawingsCr.length) {
+      const sumCr = ctx.consolidatedDrawingsCr.reduce((s, x) => s + x.amt, 0);
+      rightMain.push({ label: "By Drawings", amount: Number(sumCr.toFixed(2)) });
+    }
+    for (const item of ctx.crRows) {
+      const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Payment";
+      rightMain.push({ label: `By ${pName}`, amount: Number(item.amt.toFixed(2)) });
+    }
+    if (ctx.closingBal > 0.009 && !ctx.activeLed) {
+      rightClosing.push({ label: "By bal c/d", amount: Number(ctx.closingBal.toFixed(2)) });
+    }
+
+    const bodyCount = Math.max(1, leftMain.length + leftClosing.length, rightMain.length + rightClosing.length);
+    const leftGrid = new Array(bodyCount).fill(null);
+    const rightGrid = new Array(bodyCount).fill(null);
+    leftMain.forEach((it, idx) => { leftGrid[idx] = it; });
+    leftClosing.forEach((it, idx) => { leftGrid[bodyCount - leftClosing.length + idx] = it; });
+    rightMain.forEach((it, idx) => { rightGrid[idx] = it; });
+    rightClosing.forEach((it, idx) => { rightGrid[bodyCount - rightClosing.length + idx] = it; });
+
+    const sheet1Rows = [
+      [{ v: titleText, s: 1 }, { s: 1 }, { s: 1 }, { s: 1 }],
+      [
+        { v: "Particulars", s: 2 },
+        { v: `Amount (${curSym})`, s: 2 },
+        { v: "Particulars", s: 2 },
+        { v: `Amount (${curSym})`, s: 2 }
+      ]
+    ];
+
+    let maxLeftLen = 18;
+    let maxRightLen = 18;
+    for (let i = 0; i < bodyCount; i++) {
+      const l = leftGrid[i];
+      const r = rightGrid[i];
+      if (l && l.label.length > maxLeftLen) maxLeftLen = l.label.length;
+      if (r && r.label.length > maxRightLen) maxRightLen = r.label.length;
+      sheet1Rows.push([
+        l ? { v: l.label, s: 3 } : { s: 3 },
+        l ? { v: l.amount, t: "n", s: 4 } : { s: 4 },
+        r ? { v: r.label, s: 3 } : { s: 3 },
+        r ? { v: r.amount, t: "n", s: 4 } : { s: 4 }
+      ]);
+    }
+
+    const lastBodyRow = 2 + bodyCount;
+    const leftTotalVal = Number((ctx.activeLed ? ctx.drTxSum : ctx.balancedTotal).toFixed(2));
+    const rightTotalVal = Number((ctx.activeLed ? ctx.crTxSum : ctx.balancedTotal).toFixed(2));
+    sheet1Rows.push([
+      { s: 5 },
+      { f: `SUM(B3:B${lastBodyRow})`, v: leftTotalVal, s: 6 },
+      { s: 5 },
+      { f: `SUM(D3:D${lastBodyRow})`, v: rightTotalVal, s: 6 }
+    ]);
+
+    const detailRows = [
+      [
+        { v: "Date", s: 7 },
+        { v: "Side", s: 7 },
+        { v: "Particulars", s: 7 },
+        { v: "Separate Ledger", s: 7 },
+        { v: "Category", s: 7 },
+        { v: "Method", s: 7 },
+        { v: "Ref", s: 7 },
+        { v: `Dr. (${curSym})`, s: 7 },
+        { v: `Cr. (${curSym})`, s: 7 }
+      ]
+    ];
+    for (const t of ctx.inRange) {
+      const inf = ctx.isRowInflow(t);
+      const amt = Number(txBaseAmount(t).toFixed(2));
+      const ledName = getLedger(t.ledgerId)?.name || "";
+      detailRows.push([
+        { v: String(t.date || "").slice(0, 10), s: 8 },
+        { v: inf ? "Dr" : "Cr", s: 8 },
+        { v: (inf ? "To " : "By ") + (t.payee || ""), s: 8 },
+        { v: ledName, s: 8 },
+        { v: getCat(t.category).name, s: 8 },
+        { v: t.method || "", s: 8 },
+        { v: t.refId || "", s: 8 },
+        inf ? { v: amt, t: "n", s: 9 } : { s: 9 },
+        !inf ? { v: amt, t: "n", s: 9 } : { s: 9 }
+      ]);
+    }
+
+    const xlsxBytes = buildXlsxWorkbook([
+      {
+        name: "Ledger",
+        rows: sheet1Rows,
+        merges: ["A1:D1"],
+        colWidths: [Math.min(46, Math.max(24, maxLeftLen + 4)), 19, Math.min(46, Math.max(24, maxRightLen + 4)), 19],
+        rowHeights: { 1: 24, 2: 22 }
+      },
+      {
+        name: "Detailed Entries",
+        rows: detailRows,
+        colWidths: [13, 7, 34, 22, 20, 14, 18, 16, 16],
+        rowHeights: { 1: 22 },
+        landscape: true
+      }
+    ], baseCur);
+
+    const slug = (ctx.activeLed ? ctx.activeLed.name : (accObj ? accObj.name : "bank-ledger"))
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "ledger";
+    downloadBinaryFile(
+      `ledgerflow-${slug}-${ctx.curStartStr}-to-${ctx.curEndStr}.xlsx`,
+      xlsxBytes,
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    toast("Ledger Excel (.xlsx) exported.");
   }
 
   /* ---------- Command Palette (Ctrl+K) ---------- */

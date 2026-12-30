@@ -1,7 +1,7 @@
 {
-    "version":  "1.0.11",
+    "version":  "1.0.12",
     "repo":  "dhyanbirprofessional-svg/LedgerFlow",
-    "notes":  "Release v1.0.11: Fix Vision AI HTTP 0 timeout on scanned PDFs \u0026 images by raising AI proxy timeouts to 240s/300s (Desktop + Android), raising proxy payload limit to 128 MB, returning scanned PDF pageCount, adding Gemini Files API raw upload + 6-page chunked Vision OCR with live progress \u0026 truncated-JSON recovery, and auto-scanning GitHub for updates on every app launch with live topbar status.",
+    "notes":  "Release v1.0.12: Add T-Account Excel (.xlsx) export to Bank & Party Ledgers (Dr/Cr side-by-side Particulars & Amount layout with Bal b/d, Drawings, bal c/d, totals, plus Detailed Entries sheet) for both Windows and Android.",
     "windowsAsset":  "LedgerFlow-Setup.exe",
     "androidAsset":  "LedgerFlow.apk",
     "releaseUrl":  "https://github.com/dhyanbirprofessional-svg/LedgerFlow/releases/latest"

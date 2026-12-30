@@ -419,8 +419,21 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void saveExportFile(final String fileName, final String mimeType, final String content) {
+            writeExportBytes(fileName, mimeType, String.valueOf(content != null ? content : "").getBytes(StandardCharsets.UTF_8));
+        }
+
+        @JavascriptInterface
+        public void saveExportFileBase64(final String fileName, final String mimeType, final String base64Content) {
             try {
-                byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                byte[] bytes = android.util.Base64.decode(base64Content != null ? base64Content : "", android.util.Base64.DEFAULT);
+                writeExportBytes(fileName, mimeType, bytes);
+            } catch (Exception ex) {
+                showAndroidToast("Export failed: " + ex.getMessage());
+            }
+        }
+
+        private void writeExportBytes(final String fileName, final String mimeType, final byte[] bytes) {
+            try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     ContentValues cv = new ContentValues();
                     cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
@@ -446,7 +459,7 @@ public class MainActivity extends Activity {
                 try {
                     File internalOut = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName);
                     try (FileOutputStream fos = new FileOutputStream(internalOut)) {
-                        fos.write(content.getBytes(StandardCharsets.UTF_8));
+                        fos.write(bytes);
                     }
                     showAndroidToast("Saved to Android/data/.../Downloads/" + fileName);
                 } catch (Exception inner) {
