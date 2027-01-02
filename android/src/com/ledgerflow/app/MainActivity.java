@@ -3,9 +3,13 @@ package com.ledgerflow.app;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
@@ -60,6 +64,7 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQ = 4101;
     private static final int DEVICE_CREDENTIAL_REQ = 4102;
     private static final String APP_ORIGIN = "https://ledgerflow.local";
+    private static final String ACTION_APK_INSTALL = "com.ledgerflow.app.APK_INSTALL_STATUS";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -67,6 +72,35 @@ public class MainActivity extends Activity {
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
     private File dataFile;
     private File backupsDir;
+
+    private final BroadcastReceiver apkInstallReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !ACTION_APK_INSTALL.equals(intent.getAction())) return;
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                @SuppressWarnings("deprecation")
+                Intent confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirmIntent != null) {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(confirmIntent); } catch (Exception ignored) {}
+                }
+                return;
+            }
+            if (status == PackageInstaller.STATUS_SUCCESS) {
+                notifyInstallResult(true, "LedgerFlow update installed!", false);
+                return;
+            }
+            boolean isConflict = (status == PackageInstaller.STATUS_FAILURE_CONFLICT);
+            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            if (isConflict) {
+                msg = "Package signature conflicts with the older installed version. Back up your vault in Settings, uninstall the older LedgerFlow app once, then install the saved APK from Downloads/LedgerFlow.";
+            } else if (msg == null || msg.trim().isEmpty()) {
+                msg = "Android installer returned status " + status + ". You can also install the downloaded APK from Downloads/LedgerFlow.";
+            }
+            notifyInstallResult(false, msg, isConflict);
+        }
+    };
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -175,7 +209,30 @@ public class MainActivity extends Activity {
         });
 
         setSystemBarTheme("light");
+        IntentFilter installFilter = new IntentFilter(ACTION_APK_INSTALL);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(apkInstallReceiver, installFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(apkInstallReceiver, installFilter);
+        }
         webView.loadUrl(APP_ORIGIN + "/index.html");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.evaluateJavascript("window.ledgerFlowAndroidResume && window.ledgerFlowAndroidResume();", null);
+        }
+    }
+
+    private void notifyInstallResult(final boolean ok, final String message, final boolean isConflict) {
+        if (webView == null) return;
+        runOnUiThread(() -> {
+            String js = "window.ledgerFlowAndroidInstallResult && window.ledgerFlowAndroidInstallResult("
+                    + ok + "," + JSONObject.quote(message != null ? message : "") + "," + isConflict + ");";
+            webView.evaluateJavascript(js, null);
+        });
     }
 
     private WebResourceResponse assetResponse(String assetPath, String mimeType) {
@@ -190,6 +247,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { unregisterReceiver(apkInstallReceiver); } catch (Exception ignored) {}
         try { bgExecutor.shutdownNow(); } catch (Exception ignored) {}
         super.onDestroy();
     }
@@ -320,7 +378,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             Window window = getWindow();
             boolean dark = "dark".equalsIgnoreCase(theme);
-            int bg = Color.parseColor(dark ? "#121824" : "#FFFFFF");
+            int bg = Color.parseColor(dark ? "#111d15" : "#f3f7f1");
             window.setStatusBarColor(bg);
             window.setNavigationBarColor(bg);
             if (Build.VERSION.SDK_INT >= 30) {
@@ -573,7 +631,7 @@ public class MainActivity extends Activity {
                                 Uri.parse("package:" + getPackageName()));
                         permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         startActivity(permIntent);
-                        return "{\"ok\":false,\"needsPermission\":true,\"error\":\"Allow 'Install unknown apps' for LedgerFlow in Settings, then tap Update again.\"}";
+                        return "{\"ok\":false,\"needsPermission\":true,\"error\":\"Allow 'Install unknown apps' for LedgerFlow in Settings, then tap Retry Update.\"}";
                     }
                 }
                 if (urlStr == null || !urlStr.startsWith("https://")) {
@@ -588,8 +646,9 @@ public class MainActivity extends Activity {
                 for (int hops = 0; hops < 6; hops++) {
                     conn = (HttpURLConnection) currentUrl.openConnection();
                     conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(120000);
+                    conn.setUseCaches(false);
                     conn.setRequestProperty("User-Agent", "LedgerFlow-Android/1.0");
                     String h = currentUrl.getHost() == null ? "" : currentUrl.getHost().toLowerCase(Locale.US);
                     if (ghToken != null && !ghToken.trim().isEmpty() && (h.equals("github.com") || h.equals("api.github.com") || h.equals("raw.githubusercontent.com"))) {
@@ -615,12 +674,46 @@ public class MainActivity extends Activity {
                         int n;
                         while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
                     }
-                    Uri apkUri = Uri.parse("content://com.ledgerflow.app.apkprovider/LedgerFlow-update.apk");
-                    Intent installIntent = new Intent(Intent.ACTION_VIEW);
-                    installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                    installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(installIntent);
-                    return "{\"ok\":true}";
+                    if (apkFile.length() < 50000) {
+                        return "{\"ok\":false,\"error\":\"Downloaded APK appears incomplete (" + apkFile.length() + " bytes). Check your connection and retry.\"}";
+                    }
+                    try (FileInputStream chk = new FileInputStream(apkFile)) {
+                        int b0 = chk.read(), b1 = chk.read();
+                        if (b0 != 0x50 || b1 != 0x4B) {
+                            return "{\"ok\":false,\"error\":\"Downloaded file is not a valid Android APK package.\"}";
+                        }
+                    }
+
+                    saveApkCopyToDownloads(apkFile, "LedgerFlow-latest.apk");
+
+                    try {
+                        PackageInstaller pi = getPackageManager().getPackageInstaller();
+                        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                        int sessionId = pi.createSession(params);
+                        try (PackageInstaller.Session session = pi.openSession(sessionId);
+                             FileInputStream fis = new FileInputStream(apkFile);
+                             OutputStream out = session.openWrite("ledgerflow_update.apk", 0, apkFile.length())) {
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = fis.read(buf)) > 0) out.write(buf, 0, n);
+                            session.fsync(out);
+                        }
+                        Intent cbIntent = new Intent(ACTION_APK_INSTALL).setPackage(getPackageName());
+                        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                        PendingIntent statusPi = PendingIntent.getBroadcast(MainActivity.this, sessionId, cbIntent, piFlags);
+                        try (PackageInstaller.Session session = pi.openSession(sessionId)) {
+                            session.commit(statusPi.getIntentSender());
+                        }
+                        return "{\"ok\":true,\"method\":\"packageInstaller\"}";
+                    } catch (Exception piEx) {
+                        Uri apkUri = Uri.parse("content://com.ledgerflow.app.apkprovider/LedgerFlow-update.apk");
+                        Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                        installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(installIntent);
+                        return "{\"ok\":true,\"method\":\"actionView\"}";
+                    }
                 }
                 return "{\"ok\":false,\"error\":\"Too many redirects downloading APK.\"}";
             } catch (Exception ex) {
@@ -628,6 +721,29 @@ public class MainActivity extends Activity {
             } finally {
                 if (conn != null) conn.disconnect();
             }
+        }
+
+        private void saveApkCopyToDownloads(File apkFile, String fileName) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LedgerFlow");
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (uri != null) {
+                        try (OutputStream os = getContentResolver().openOutputStream(uri);
+                             FileInputStream fis = new FileInputStream(apkFile)) {
+                            if (os != null) {
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+                            }
+                        }
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -644,9 +760,10 @@ public class MainActivity extends Activity {
                     conn = (HttpURLConnection) new URL(urls[u]).openConnection();
                     conn.setRequestMethod("GET");
                     conn.setUseCaches(false);
-                    conn.setConnectTimeout(10000);
-                    conn.setReadTimeout(10000);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(15000);
                     conn.setRequestProperty("User-Agent", "LedgerFlow-Android/1.0");
+                    conn.setRequestProperty("Cache-Control", "no-cache");
                     conn.setRequestProperty("Accept", "application/vnd.github+json");
                     if (ghToken != null && !ghToken.trim().isEmpty()) {
                         conn.setRequestProperty("Authorization", "Bearer " + ghToken.trim());
@@ -687,8 +804,9 @@ public class MainActivity extends Activity {
                             out.put("ok", !ver.isEmpty());
                             out.put("version", ver);
                             out.put("notes", raw.optString("notes", ""));
-                            out.put("windowsUrl", "https://raw.githubusercontent.com/" + repo + "/main/LedgerFlow-Setup.exe");
-                            out.put("androidUrl", "https://raw.githubusercontent.com/" + repo + "/main/LedgerFlow.apk");
+                            String tag = "v" + ver;
+                            out.put("windowsUrl", "https://github.com/" + repo + "/releases/download/" + tag + "/LedgerFlow-Setup.exe");
+                            out.put("androidUrl", "https://github.com/" + repo + "/releases/download/" + tag + "/LedgerFlow.apk");
                             out.put("releaseUrl", raw.optString("releaseUrl", "https://github.com/" + repo + "/releases/latest"));
                             if (!ver.isEmpty()) return out.toString();
                         }

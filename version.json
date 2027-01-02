@@ -1,7 +1,7 @@
 {
-    "version":  "1.0.12",
+    "version":  "1.0.13",
     "repo":  "dhyanbirprofessional-svg/LedgerFlow",
-    "notes":  "Release v1.0.12: Add T-Account Excel (.xlsx) export to Bank & Party Ledgers (Dr/Cr side-by-side Particulars & Amount layout with Bal b/d, Drawings, bal c/d, totals, plus Detailed Entries sheet) for both Windows and Android.",
+    "notes":  "Release v1.0.13: Simplify navigation (removed Budgets, Recurring Bills, Goals & IOUs) & Home shortcuts, overhaul Ledgers with Master Bank Ledger + Banks Summary + Search + Complete Ledger Creation/Transaction Linker + Safe Same-Name Reassignment, train AI on user separate ledgers, apply Nature Green & Orange theme on PC + Android, and upgrade Android PackageInstaller update reliability.",
     "windowsAsset":  "LedgerFlow-Setup.exe",
     "androidAsset":  "LedgerFlow.apk",
     "releaseUrl":  "https://github.com/dhyanbirprofessional-svg/LedgerFlow/releases/latest"

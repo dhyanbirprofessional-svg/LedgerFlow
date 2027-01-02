@@ -41,7 +41,7 @@
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const API_TOKEN = URL_PARAMS.get("token") || "";
   const IS_PREVIEW_PARAM = URL_PARAMS.get("preview") === "1";
-  const APP_VERSION = "1.0.12";
+  const APP_VERSION = "1.0.13";
   const GITHUB_REPO = "dhyanbirprofessional-svg/LedgerFlow";
 
   let isDesktopHost = false;
@@ -59,9 +59,11 @@
   let ledgerAccountFilter = "all";
   let ledgerMobileSide = "dr";
   let ledgerLineSearch = "";
+  let ledgerTxSearch = "";
   let ledgerDirSearch = "";
   let ledgerDirType = "all";
   let drawingsExpanded = false;
+  let mobileLedgersOpen = false;
   let audioCtxInstance = null;
   let selectedTxIds = new Set();
   let csvParsedState = null;
@@ -860,17 +862,53 @@
     return { list, byNorm };
   }
 
+  /**
+   * Returns a compact summary of user-created / protected separate ledgers for AI prompts.
+   */
+  function buildSeparateLedgersAiContext() {
+    return (state.ledgers || [])
+      .filter((l) => l && (l.type !== "drawings" || l.isUserCreated || l.protectedFromDrawings || (l.aliases && l.aliases.length)))
+      .slice(0, 60)
+      .map((l) => ({
+        id: l.id,
+        name: l.name,
+        type: l.type,
+        aliases: Array.isArray(l.aliases) ? l.aliases : [],
+        notes: l.notes || ""
+      }));
+  }
+
   function findBestMatchingLedger(tx, rawNarration = "", ledgerCache = null) {
     const ledgers = ledgerCache ? ledgerCache.list : (state.ledgers || []).filter((l) => l && l.type !== "drawings");
     if (!ledgers.length) return null;
 
+    const fullText = `${tx.payee || ""} ${rawNarration || ""} ${tx.notes || ""} ${tx.refId || ""}`;
+    const fullLower = fullText.toLowerCase();
+    const normFull = " " + fullLower.replace(/[^a-z0-9]+/g, " ").trim() + " ";
     const pNorm = normalizePayeeKey(tx.payee);
+
+    // 0. Highest priority: explicit user-defined aliases / account numbers / VPA substrings inside raw narration
+    let bestAlias = null;
+    let bestAliasLen = 0;
+    for (const l of ledgers) {
+      if (!Array.isArray(l.aliases) || !l.aliases.length) continue;
+      for (const al of l.aliases) {
+        const rawAl = String(al || "").trim().toLowerCase();
+        if (rawAl.length >= 3 && fullLower.includes(rawAl)) {
+          const scoreLen = rawAl.length + ((l.isUserCreated || l.protectedFromDrawings) ? 20 : 0);
+          if (scoreLen > bestAliasLen) {
+            bestAliasLen = scoreLen;
+            bestAlias = l;
+          }
+        }
+      }
+    }
+    if (bestAlias) return bestAlias;
+
     if (ledgerCache && pNorm && ledgerCache.byNorm.has(pNorm)) {
       return ledgerCache.byNorm.get(pNorm);
     }
 
-    const fullText = `${tx.payee || ""} ${rawNarration || ""} ${tx.notes || ""}`;
-    const normFull = " " + fullText.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
     const txTokens = new Set(cleanPersonTokens(fullText));
 
     // 1. Exact normalized name or alias match on payee
@@ -895,8 +933,8 @@
       } else if (Array.isArray(l.aliases)) {
         for (const al of l.aliases) {
           const alNorm = normalizePayeeKey(al);
-          if (alNorm.length >= 4 && normFull.includes(" " + alNorm + " ")) {
-            score = Math.max(score, 95 + alNorm.length);
+          if (alNorm.length >= 3 && normFull.includes(" " + alNorm + " ")) {
+            score = Math.max(score, 110 + alNorm.length);
           }
         }
       }
@@ -911,7 +949,7 @@
         score = 55 + lTokens[0].length;
       }
 
-      if (score > 0 && (l.isUserCreated || l.protectedFromDrawings)) score += 5;
+      if (score > 0 && (l.isUserCreated || l.protectedFromDrawings)) score += 10;
       if (score > bestScore) {
         bestScore = score;
         best = l;
@@ -954,7 +992,16 @@
 
   function autoAssignLedgerForTx(tx, rawNarration = "", createMissing = true, ledgerCache = null) {
     if (!tx || tx.type === "transfer") return tx;
+    if (tx.manualLedgerLock) return tx;
     if (tx.ledgerId && getLedger(tx.ledgerId)) return tx;
+
+    // 1. Check user-created / protected separate ledgers & explicit aliases FIRST (trains AI on user ledgers)
+    const matchedExisting = findBestMatchingLedger(tx, rawNarration, ledgerCache);
+    if (matchedExisting && (matchedExisting.isUserCreated || matchedExisting.protectedFromDrawings)) {
+      tx.ledgerId = matchedExisting.id;
+      tx.keepSeparateLedger = true;
+      return tx;
+    }
 
     const mem = state.settings.aiMemory || {};
     const pKey = normalizePayeeKey(tx.payee);
@@ -970,8 +1017,6 @@
       return tx;
     }
 
-    // First try matching any existing person/party ledger across full narration (catches IMPS/NEFT/UPI variants!)
-    const matchedExisting = findBestMatchingLedger(tx, rawNarration, ledgerCache);
     if (matchedExisting) {
       tx.ledgerId = matchedExisting.id;
       if (matchedExisting.protectedFromDrawings || matchedExisting.isUserCreated) {
@@ -1146,8 +1191,8 @@
       const ey = padT + chartH - eh;
       return `
         <g class="cf-group" data-idx="${idx}">
-          <rect x="${cx - barW - 2}" y="${iy}" width="${barW}" height="${Math.max(2, ih)}" rx="5" fill="#10b981" opacity="0.9"/>
-          <rect x="${cx + 2}" y="${ey}" width="${barW}" height="${Math.max(2, eh)}" rx="5" fill="#4f46e5" opacity="0.9"/>
+          <rect x="${cx - barW - 2}" y="${iy}" width="${barW}" height="${Math.max(2, ih)}" rx="5" fill="#16a34a" opacity="0.92"/>
+          <rect x="${cx + 2}" y="${ey}" width="${barW}" height="${Math.max(2, eh)}" rx="5" fill="#ea580c" opacity="0.9"/>
           <text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">${m.label}</text>
           <rect x="${padL + groupW * idx}" y="${padT}" width="${groupW}" height="${chartH}" fill="transparent" class="cf-hover-zone" data-label="${esc(m.label)}" data-inc="${m.income}" data-exp="${m.expense}" data-net="${m.net}"/>
         </g>`;
@@ -1242,14 +1287,14 @@
 
   /* ---------- Views Rendering ---------- */
   function updateSidebarMeta() {
-    document.getElementById("nav-tx-count").textContent = (state.transactions || []).length;
+    const txc = document.getElementById("nav-tx-count");
+    if (txc) txc.textContent = (state.transactions || []).length;
     const lc = document.getElementById("nav-ledger-count");
     if (lc) lc.textContent = (state.ledgers || []).length;
-    const due = getDueRecurringCount();
     const dueBadge = document.getElementById("nav-due-count");
-    dueBadge.textContent = due;
-    dueBadge.classList.toggle("hidden", due === 0);
-    document.getElementById("sidebar-net-worth").textContent = fmtMoney(getTotalNetWorth());
+    if (dueBadge) dueBadge.classList.add("hidden");
+    const nw = document.getElementById("sidebar-net-worth");
+    if (nw) nw.textContent = fmtMoney(getTotalNetWorth());
   }
 
   const MOBILE_SWIPE_VIEWS = ["overview", "ledgers", "transactions"];
@@ -1301,20 +1346,19 @@
     closeMobileDrawer();
 
     const titles = {
-      overview: ["Overview", "Available balance, Total Credits, Total Debits & linked sources"],
-      ledgers: ["Bank & Party Ledgers", "Dr. Side inflows & Cr. Side outflows, Drawings & Separate Person Ledgers"],
+      overview: ["Overview", "Clean home summary & one-tap shortcuts to Ledgers, Banks & Statements"],
+      ledgers: ["Bank & Party Ledgers", "Master Bank Ledger, Bank Summaries & Separate Party Ledgers"],
       monthly: ["Monthly Cost & Trend Intelligence", "Summary, trend analysis, Fixed vs Variable bifurcation, and Petty / Big / Special expenses"],
-      transactions: ["Transactions Ledger", "Search, filter, split, attach receipts, and bulk edit"],
-      budgets: ["Budgets & Safe-to-Spend", "Monthly category limits, rollover envelopes, and spending pace"],
-      recurring: ["Subscriptions & Bills", "Track recurring bills, annual burn rate, and upcoming dues"],
+      transactions: ["Transactions Ledger", "Search, filter, change ledger, attach receipts, and bulk edit"],
       accounts: ["Accounts & Cards", "Bank accounts, cash wallets, credit limits, and balances"],
-      goals: ["Goals & Split IOUs", "Savings targets and shared expense settlements"],
       analytics: ["Analytics & Tax Reports", "Trends, spending heatmap, top merchants, and PDF export"],
       rules: ["Smart Automation Rules", "Auto-categorize, tag, and flag transactions automatically"],
-      ai: ["LedgerFlow AI Intelligence", "Built-in Local Financial Brain + Optional Free Google Gemini Integration"],
+      ai: ["LedgerFlow AI Intelligence", "Built-in Local Financial Brain + Google Gemini Statement & Ledger Trainer"],
       settings: ["Import, Backup & Settings", "Currencies, custom categories, Password lock, and vault backups"]
     };
-    const [t, sub] = titles[view] || ["LedgerFlow", ""];
+    const safeView = titles[view] ? view : "overview";
+    currentView = safeView;
+    const [t, sub] = titles[safeView];
     document.getElementById("page-title").textContent = t;
     document.getElementById("page-subtitle").textContent = sub;
 
@@ -1322,18 +1366,15 @@
     if (container) {
       container.classList.toggle("no-cascade", !!opts.fromSwipeDir);
     }
-    if (view === "overview") renderOverview(container);
-    else if (view === "ledgers") renderLedgersView(container);
-    else if (view === "monthly") renderMonthlyIntelligenceView(container);
-    else if (view === "transactions") renderTransactionsView(container);
-    else if (view === "budgets") renderBudgetsView(container);
-    else if (view === "recurring") renderRecurringView(container);
-    else if (view === "accounts") renderAccountsView(container);
-    else if (view === "goals") renderGoalsView(container);
-    else if (view === "analytics") renderAnalyticsView(container);
-    else if (view === "rules") renderRulesView(container);
-    else if (view === "ai") renderAiAssistantView(container);
-    else if (view === "settings") renderSettingsView(container);
+    if (safeView === "overview") renderOverview(container);
+    else if (safeView === "ledgers") renderLedgersView(container);
+    else if (safeView === "monthly") renderMonthlyIntelligenceView(container);
+    else if (safeView === "transactions") renderTransactionsView(container);
+    else if (safeView === "accounts") renderAccountsView(container);
+    else if (safeView === "analytics") renderAnalyticsView(container);
+    else if (safeView === "rules") renderRulesView(container);
+    else if (safeView === "ai") renderAiAssistantView(container);
+    else if (safeView === "settings") renderSettingsView(container);
 
     // Stamp Laminar cascade indices on view children for fluid mobile entrance
     if (container && container.children && !opts.fromSwipeDir) {
@@ -1378,22 +1419,8 @@
       insights.push({
         color: rate >= 25 ? "var(--emerald)" : rate >= 10 ? "var(--amber)" : "var(--rose)",
         title: `Savings rate is ${rate}%`,
-        desc: rate >= 25 ? "Healthy cash surplus this period. Keep compounding your goals." : "Spending is absorbing most of your inflow; inspect top discretionary categories."
+        desc: rate >= 25 ? "Healthy cash surplus this period." : "Spending is absorbing most of your inflow; inspect top categories or party ledgers."
       });
-    }
-    // Over-budget check
-    const now = new Date();
-    const monthTxs = getTransactionsInRange(new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59));
-    const catMap = getCategorySpendingMap(monthTxs);
-    for (const b of state.budgets || []) {
-      const spent = catMap[b.category] || 0;
-      if (spent > b.limit) {
-        insights.push({
-          color: "var(--rose)",
-          title: `${getCat(b.category).name} exceeded budget`,
-          desc: `Spent ${fmtMoney(spent)} vs ${fmtMoney(b.limit)} limit (+${fmtMoney(spent - b.limit)}).`
-        });
-      }
     }
     const taxTotal = periodTxs.filter((t) => t.taxDeductible).reduce((s, t) => s + txBaseAmount(t), 0);
     if (taxTotal > 0) {
@@ -1401,14 +1428,6 @@
         color: "var(--sky)",
         title: `${fmtMoney(taxTotal)} in tax-deductible items`,
         desc: "Export a clean deduction summary anytime from Analytics & Tax."
-      });
-    }
-    const due = getDueRecurringCount();
-    if (due > 0) {
-      insights.push({
-        color: "var(--amber)",
-        title: `${due} recurring bill(s) due within 3 days`,
-        desc: "Review Subscriptions & Bills to record or auto-post upcoming payments."
       });
     }
     const catTotals = Object.entries(getCategorySpendingMap(periodTxs)).sort((a, b) => b[1] - a[1]);
@@ -1488,42 +1507,34 @@
     const creditCount = txs.filter((t) => t.type === "income").length;
     const debitCount = txs.filter((t) => t.type === "expense").length;
 
-    // Daily safe-to-spend check for current month
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthExp = getTransactionsInRange(monthStart, now).filter((t) => t.type === "expense").reduce((s, t) => s + txBaseAmount(t), 0);
-    const cap = Number(state.settings.monthlyOverallCap) || 0;
-
-    const monthCatMap = getCategorySpendingMap(getTransactionsInRange(monthStart, new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59)));
-    const budgetHtml = (state.budgets || []).slice(0, 4).map((b) => {
-      const cat = getCat(b.category);
-      const spent = monthCatMap[b.category] || 0;
-      const pct = Math.min(100, Math.round((spent / Math.max(1, b.limit)) * 100));
-      const color = pct >= 100 ? "var(--rose)" : pct >= 78 ? "var(--amber)" : "var(--emerald)";
-      return `
-        <div style="margin-bottom:12px;">
-          <div class="flex-between text-sm mb-2">
-            <span>${cat.icon} <strong>${esc(cat.name)}</strong></span>
-            <span class="money-val">${fmtMoney(spent)} <span class="muted">/ ${fmtMoney(b.limit)}</span></span>
-          </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${color};"></div></div>
-        </div>`;
-    }).join("");
-
     const insights = generateSmartInsights(txs);
     const recent = [...txs].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 6);
+    const accountSnapHtml = (state.accounts || []).slice(0, 5).map((a) => {
+      const bal = getAccountBalance(a.id);
+      return `
+        <button type="button" class="ledger-line-row" data-ov-bank="${a.id}" style="padding:8px 10px;border-radius:10px;border:1px solid var(--border);margin-bottom:6px;background:var(--bg);">
+          <div style="min-width:0;">
+            <div class="truncate"><strong>${esc(formatAccountLabel(a))}</strong></div>
+            <div class="text-xs muted">${esc((a.type || "bank").toUpperCase())} &bull; Tap for T-Ledger</div>
+          </div>
+          <span class="money-val" style="font-weight:700;color:${bal >= 0 ? "var(--emerald)" : "var(--orange)"};">${fmtMoney(bal)}</span>
+        </button>`;
+    }).join("");
 
     root.innerHTML = `
-      <div class="date-range-bar flex-between">
+      <div class="home-quick-bar">
         <div class="flex-gap" style="flex-wrap:wrap;">
-          <span class="text-xs muted" style="font-weight:600;">Active Range:</span>
+          <span class="text-xs muted" style="font-weight:700;text-transform:uppercase;letter-spacing:.04em;">Quick Access</span>
           <strong class="text-sm">${esc(label)}</strong>
           <span class="tag-chip">${esc(formatDateYMD(start))} &rarr; ${esc(formatDateYMD(end))}</span>
         </div>
         <div class="flex-gap" style="flex-wrap:wrap;">
-          <button class="btn btn-secondary btn-xs" id="ov-ask-ai-btn">✨ Ask AI</button>
-          <button class="btn btn-secondary btn-xs" id="ov-change-range-btn">Change Month / Date Range</button>
-          <button class="btn btn-primary btn-xs" id="ov-open-bank-ledger-btn">Open Bank Ledger (Dr/Cr)</button>
+          <button type="button" class="btn btn-primary btn-xs" id="ov-open-bank-ledger-btn">📒 Master Bank Ledger</button>
+          <button type="button" class="btn btn-warm btn-xs" id="ov-open-banks-sum-btn">🏛️ Banks Summary</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="ov-open-party-led-btn">👥 Party Ledgers (${(state.ledgers || []).length})</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="ov-import-stmt-btn">📄 Import Statement</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="ov-ask-ai-btn">✨ Ask AI</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="ov-change-range-btn">📅 Date Range</button>
         </div>
       </div>
 
@@ -1533,27 +1544,27 @@
           <div class="kpi-val money-val">${fmtMoney(liquid)}</div>
           <div class="kpi-foot"><span class="delta-pill delta-neutral">${(state.accounts || []).length} account(s)</span><span class="kpi-source-link">Accounts &rarr;</span></div>
         </div>
-        <div class="kpi-card clickable" id="kpi-credits-card" title="Click to open Dr. Side (Total Credits) in Bank Ledger">
+        <div class="kpi-card clickable" id="kpi-credits-card" title="Click to open Dr. Side (Total Credits) in Master Bank Ledger">
           <div class="kpi-top"><span class="kpi-label">Total Credits (${esc(label)})</span><span class="kpi-icon" style="background:var(--emerald-soft);color:var(--emerald);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span></div>
           <div class="kpi-val money-val amount-income">${fmtMoney(totalCredits)}</div>
-          <div class="kpi-foot"><span class="delta-pill delta-up">${creditCount} credit(s)</span><span class="kpi-source-link">Bank Ledger Dr. &rarr;</span></div>
+          <div class="kpi-foot"><span class="delta-pill delta-up">${creditCount} credit(s)</span><span class="kpi-source-link">Master Dr. &rarr;</span></div>
         </div>
-        <div class="kpi-card clickable" id="kpi-debits-card" title="Click to open Cr. Side (Total Debits) in Bank Ledger">
-          <div class="kpi-top"><span class="kpi-label">Total Debits (${esc(label)})</span><span class="kpi-icon" style="background:var(--rose-soft);color:var(--rose);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg></span></div>
-          <div class="kpi-val money-val">${fmtMoney(totalDebits)}</div>
-          <div class="kpi-foot"><span class="delta-pill delta-neutral">${debitCount} debit(s)</span><span class="kpi-source-link">Bank Ledger Cr. &rarr;</span></div>
+        <div class="kpi-card clickable" id="kpi-debits-card" title="Click to open Cr. Side (Total Debits) in Master Bank Ledger">
+          <div class="kpi-top"><span class="kpi-label">Total Debits (${esc(label)})</span><span class="kpi-icon" style="background:var(--orange-soft);color:var(--orange);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg></span></div>
+          <div class="kpi-val money-val" style="color:var(--orange);">${fmtMoney(totalDebits)}</div>
+          <div class="kpi-foot"><span class="delta-pill" style="background:var(--orange-soft);color:var(--orange);">${debitCount} debit(s)</span><span class="kpi-source-link">Master Cr. &rarr;</span></div>
         </div>
-        <div class="kpi-card clickable" id="kpi-net-card" title="Click to view Net Savings breakdown in Monthly Intelligence & Bank Ledger">
+        <div class="kpi-card clickable" id="kpi-net-card" title="Click to view Monthly Cost & Trend Summary">
           <div class="kpi-top"><span class="kpi-label">Net Savings (${esc(label)})</span><span class="kpi-icon" style="background:var(--sky-soft);color:var(--sky);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg></span></div>
           <div class="kpi-val money-val" style="color:${net >= 0 ? "var(--emerald)" : "var(--rose)"};">${fmtMoney(net, null, true)}</div>
-          <div class="kpi-foot"><span class="delta-pill ${savingsRate >= 20 ? "delta-up" : "delta-neutral"}">${savingsRate}% rate</span><span class="kpi-source-link">Source Summary &rarr;</span></div>
+          <div class="kpi-foot"><span class="delta-pill ${savingsRate >= 20 ? "delta-up" : "delta-neutral"}">${savingsRate}% rate</span><span class="kpi-source-link">Monthly Summary &rarr;</span></div>
         </div>
       </div>
 
       <div class="grid-main-side mb-4">
         <div class="card">
           <div class="card-header">
-            <div><h3 class="card-title">6-Month Cash Flow</h3><p class="card-subtitle">Total Credits (emerald) vs Total Debits (indigo) — hover for exact figures</p></div>
+            <div><h3 class="card-title">6-Month Cash Flow</h3><p class="card-subtitle">Total Credits (green) vs Total Debits (orange) — hover for exact figures</p></div>
           </div>
           <div id="overview-cashflow-chart"></div>
         </div>
@@ -1568,7 +1579,7 @@
       <div class="grid-main-side">
         <div class="card">
           <div class="card-header">
-            <div><h3 class="card-title">Activity (${esc(label)})</h3><p class="card-subtitle">Click any row to edit or reassign its Separate Ledger</p></div>
+            <div><h3 class="card-title">Recent Activity (${esc(label)})</h3><p class="card-subtitle">Click any row to edit or change its Separate Ledger</p></div>
             <button class="btn btn-ghost btn-sm" id="ov-view-all-tx">View All &rarr;</button>
           </div>
           <div class="table-wrap">
@@ -1583,10 +1594,10 @@
         <div style="display:flex;flex-direction:column;gap:16px;">
           <div class="card">
             <div class="card-header">
-              <div><h3 class="card-title">Monthly Budget Pulse</h3><p class="card-subtitle">${cap > 0 ? `Overall cap: <span class="money-val">${fmtMoney(cap)}</span>` : "No monthly cap set yet"}</p></div>
-              <button class="btn btn-ghost btn-sm" id="ov-manage-budgets">Manage</button>
+              <div><h3 class="card-title">Bank Accounts &amp; Ledgers</h3><p class="card-subtitle">Tap any bank to open its T-Ledger directly</p></div>
+              <button class="btn btn-ghost btn-sm" id="ov-all-banks-btn">Summary &rarr;</button>
             </div>
-            ${budgetHtml || `<p class="muted text-sm">No category budgets configured yet.</p>`}
+            ${accountSnapHtml || `<p class="muted text-sm">No bank accounts added yet.</p>`}
           </div>
 
           <div class="card">
@@ -1596,7 +1607,7 @@
                 <div class="insight-item">
                   <span class="insight-dot" style="background:${i.color}"></span>
                   <div><strong class="text-sm">${esc(i.title)}</strong><div class="text-xs muted">${esc(i.desc)}</div></div>
-                </div>`).join("") : `<p class="muted text-sm">Add entries or set budgets to see automated insights here.</p>`}
+                </div>`).join("") : `<p class="muted text-sm">Import a statement or add entries to see automated insights here.</p>`}
             </div>
           </div>
         </div>
@@ -1607,14 +1618,39 @@
     renderCategoryDonut("overview-donut-chart", txs);
 
     document.getElementById("ov-ask-ai-btn").onclick = () => switchView("ai");
+    document.getElementById("ov-import-stmt-btn").onclick = () => openStatementModal();
     document.getElementById("ov-change-range-btn").onclick = () => openCustomRangePicker();
     document.getElementById("ov-open-bank-ledger-btn").onclick = () => {
       selectedLedgerId = "bank_all";
+      ledgerAccountFilter = "all";
+      ledgerSubView = "bank";
       switchView("ledgers");
     };
+    document.getElementById("ov-open-banks-sum-btn").onclick = () => {
+      ledgerSubView = "banks_summary";
+      switchView("ledgers");
+    };
+    document.getElementById("ov-open-party-led-btn").onclick = () => {
+      ledgerSubView = "directory";
+      switchView("ledgers");
+    };
+    document.getElementById("ov-all-banks-btn").onclick = () => {
+      ledgerSubView = "banks_summary";
+      switchView("ledgers");
+    };
+    root.querySelectorAll("[data-ov-bank]").forEach((b) => {
+      b.onclick = () => {
+        selectedLedgerId = "bank_all";
+        ledgerAccountFilter = b.dataset.ovBank;
+        ledgerSubView = "bank";
+        switchView("ledgers");
+      };
+    });
     document.getElementById("kpi-avail-card").onclick = () => switchView("accounts");
     document.getElementById("kpi-credits-card").onclick = () => {
       selectedLedgerId = "bank_all";
+      ledgerAccountFilter = "all";
+      ledgerSubView = "bank";
       ledgerMobileSide = "dr";
       customPeriodStart = formatDateYMD(start);
       customPeriodEnd = formatDateYMD(end);
@@ -1622,6 +1658,8 @@
     };
     document.getElementById("kpi-debits-card").onclick = () => {
       selectedLedgerId = "bank_all";
+      ledgerAccountFilter = "all";
+      ledgerSubView = "bank";
       ledgerMobileSide = "cr";
       customPeriodStart = formatDateYMD(start);
       customPeriodEnd = formatDateYMD(end);
@@ -1637,7 +1675,6 @@
       txFilters.type = "all";
       switchView("transactions");
     };
-    document.getElementById("ov-manage-budgets").onclick = () => switchView("budgets");
     bindTxRowActions(root);
   }
 
@@ -1663,99 +1700,237 @@
       </tr>`;
   }
 
-  /* ---------- Bank & Party Ledgers View (Line-Wise Ledgers Column + Bank Dr/Cr T-Account + Drawings Figure Range) ---------- */
+  /* ---------- Bank & Party Ledgers View (Master Bank Ledger, Bank Summaries, Separate Ledgers & Tx Linker) ---------- */
   function openLedgerModal(editId = null) {
     const led = editId ? getLedger(editId) : null;
     const protectChecked = led ? (led.type !== "drawings" && !!led.protectedFromDrawings) : true;
-    openSubModal(led ? "Edit Separate Ledger" : "Create Separate Ledger", `
+    const selectedTxSet = new Set(
+      led ? (state.transactions || []).filter((t) => t.ledgerId === led.id).map((t) => t.id) : []
+    );
+
+    openSubModal(led ? "Edit Separate Ledger & Linked Transactions" : "Create Separate Ledger & Link Transactions", `
       <form id="ledger-edit-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="field">
-          <label>Ledger / Person Name <span class="req">*</span></label>
-          <input id="lf-name" required value="${led ? esc(led.name) : ""}" placeholder="e.g. Rahul Kumar, Drawings, Office Rent, Supplier" />
-        </div>
         <div class="form-grid-2">
+          <div class="field">
+            <label>Ledger / Person Name <span class="req">*</span></label>
+            <input id="lf-name" required value="${led ? esc(led.name) : ""}" placeholder="e.g. Rahul Kumar (Supplier), Office Rent" />
+          </div>
           <div class="field">
             <label>Ledger Type</label>
             <select id="lf-type">
               <option value="person" ${!led || led.type === "person" ? "selected" : ""}>Personal / Party Account</option>
-              <option value="drawings" ${led?.type === "drawings" ? "selected" : ""}>Drawings (Self / Personal Withdrawals)</option>
               <option value="vendor" ${led?.type === "vendor" ? "selected" : ""}>Vendor / Supplier</option>
+              <option value="drawings" ${led?.type === "drawings" ? "selected" : ""}>Drawings (Self / Personal)</option>
               <option value="other" ${led?.type === "other" ? "selected" : ""}>Other Separate Ledger</option>
             </select>
           </div>
-          <div class="field">
-            <label>Aliases / Bank Narration Keywords</label>
-            <input id="lf-aliases" value="${led && led.aliases ? esc(led.aliases.join(", ")) : ""}" placeholder="e.g. rahul@ybl, 9876543210" />
-          </div>
+        </div>
+        <div class="field">
+          <label>Bank Narration Keywords / Aliases / Account or UPI IDs <span class="text-xs muted">(comma separated — trains AI &amp; separates same-name people)</span></label>
+          <input id="lf-aliases" value="${led && led.aliases ? esc(led.aliases.join(", ")) : ""}" placeholder="e.g. rahul@ybl, 97158051499, shree narayan" />
+        </div>
+        <div class="field">
+          <label>AI Instructions / Notes <span class="text-xs muted">(AI uses this when reading bank statements)</span></label>
+          <input id="lf-notes" value="${led ? esc(led.notes || "") : ""}" placeholder="e.g. Hardware supplier from SBI or specific UPI/account narration" />
         </div>
         <label class="checkbox-label">
           <input type="checkbox" id="lf-protect" ${protectChecked ? "checked" : ""} />
-          <span>Keep Separate (protect from Drawings figure-range consolidation)</span>
+          <span>Keep Separate (protect from Drawings consolidation &amp; auto-route matching statements here)</span>
         </label>
-        <div class="field">
-          <label>Notes</label>
-          <input id="lf-notes" value="${led ? esc(led.notes || "") : ""}" placeholder="Optional purpose or relationship" />
+
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div class="flex-between mb-2" style="flex-wrap:wrap;gap:6px;">
+            <strong class="text-sm">Link Existing Transactions (<span id="lf-picked-cnt">${selectedTxSet.size}</span> selected)</strong>
+            <div class="flex-gap">
+              <button type="button" class="btn btn-ghost btn-xs" id="lf-pick-all">Select Shown</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="lf-pick-none">Clear Shown</button>
+            </div>
+          </div>
+          <input id="lf-tx-search" type="search" placeholder="Search transactions by name, narration, ref, or amount..." value="${led ? esc(led.name) : ""}" style="margin-bottom:8px;" />
+          <div id="lf-tx-pick-list" class="tx-pick-list"></div>
         </div>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">${led ? "Save Ledger" : "Create Ledger"}</button>
+          <button type="submit" class="btn btn-primary">${led ? "Save Ledger & Links" : "Create Ledger & Link"}</button>
         </div>
-      </form>`);
+      </form>`, "modal-lg");
+
+    const nameInp = document.getElementById("lf-name");
+    const aliasInp = document.getElementById("lf-aliases");
+    const searchInp = document.getElementById("lf-tx-search");
+    const listBox = document.getElementById("lf-tx-pick-list");
+    const cntLbl = document.getElementById("lf-picked-cnt");
+    let userEditedSearch = !!led;
+
+    const getShownMatches = () => {
+      const q = (searchInp.value || "").trim().toLowerCase();
+      const allTxs = [...(state.transactions || [])]
+        .filter((t) => t.type !== "transfer")
+        .sort((a, b) => new Date(b.date) - new Date(a.date));
+      const matched = allTxs.filter((t) => {
+        if (selectedTxSet.has(t.id) && !q) return true;
+        if (!q) return false;
+        const hay = `${t.payee || ""} ${t.rawNarration || ""} ${t.notes || ""} ${t.refId || ""} ${txBaseAmount(t)}`.toLowerCase();
+        return q.split(/\s+/).every((tok) => hay.includes(tok));
+      });
+      return (matched.length ? matched : (led ? allTxs.filter((t) => selectedTxSet.has(t.id)) : allTxs)).slice(0, 80);
+    };
+
+    const renderPickList = () => {
+      const shown = getShownMatches();
+      if (cntLbl) cntLbl.textContent = String(selectedTxSet.size);
+      if (!shown.length) {
+        listBox.innerHTML = `<div class="muted text-xs" style="padding:14px;text-align:center;">Type a name, UPI ID, narration, or amount above to find transactions to link.</div>`;
+        return;
+      }
+      listBox.innerHTML = shown.map((t) => {
+        const curL = getLedger(t.ledgerId);
+        const acc = getAcc(t.accountId);
+        const nar = String(t.rawNarration || t.notes || "").slice(0, 95);
+        return `
+          <label class="tx-pick-item">
+            <input type="checkbox" class="lf-tx-chk" data-tid="${t.id}" ${selectedTxSet.has(t.id) ? "checked" : ""} />
+            <div style="flex:1;min-width:0;">
+              <div class="flex-between" style="gap:6px;">
+                <strong class="truncate">${esc(t.payee)}</strong>
+                <span class="money-val ${t.type === "income" ? "amount-income" : ""}">${t.type === "income" ? "+" : "-"}${fmtMoney(txBaseAmount(t))}</span>
+              </div>
+              <div class="text-xs muted">${fmtShortDate(t.date)} &bull; ${esc(acc.name)}${t.refId ? ` &bull; Ref: ${esc(t.refId)}` : ""}${curL ? ` &bull; Currently: <strong>${esc(curL.name)}</strong>` : ""}</div>
+              ${nar ? `<div class="text-xs muted" style="opacity:.85;word-break:break-word;">${esc(nar)}</div>` : ""}
+            </div>
+          </label>`;
+      }).join("");
+      listBox.querySelectorAll(".lf-tx-chk").forEach((chk) => {
+        chk.onchange = () => {
+          if (chk.checked) selectedTxSet.add(chk.dataset.tid);
+          else selectedTxSet.delete(chk.dataset.tid);
+          if (cntLbl) cntLbl.textContent = String(selectedTxSet.size);
+        };
+      });
+    };
+
+    nameInp.addEventListener("input", () => {
+      if (!userEditedSearch) {
+        searchInp.value = nameInp.value.trim();
+        renderPickList();
+      }
+    });
+    searchInp.addEventListener("input", () => {
+      userEditedSearch = true;
+      renderPickList();
+    });
+    document.getElementById("lf-pick-all").onclick = () => {
+      getShownMatches().forEach((t) => selectedTxSet.add(t.id));
+      renderPickList();
+    };
+    document.getElementById("lf-pick-none").onclick = () => {
+      getShownMatches().forEach((t) => selectedTxSet.delete(t.id));
+      renderPickList();
+    };
+    renderPickList();
+
     document.getElementById("ledger-edit-form").onsubmit = (e) => {
       e.preventDefault();
-      const name = document.getElementById("lf-name").value.trim();
+      const name = nameInp.value.trim();
       const type = document.getElementById("lf-type").value;
-      const aliases = document.getElementById("lf-aliases").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const aliases = aliasInp.value.split(",").map((s) => s.trim()).filter(Boolean);
       const protectedFromDrawings = type !== "drawings" && document.getElementById("lf-protect").checked;
       const notes = document.getElementById("lf-notes").value.trim();
       if (!name) return;
-      if (led) {
-        led.name = name; led.type = type; led.aliases = aliases; led.notes = notes;
-        led.protectedFromDrawings = protectedFromDrawings;
+
+      let targetLed = led;
+      if (targetLed) {
+        targetLed.name = name;
+        targetLed.type = type;
+        targetLed.aliases = aliases;
+        targetLed.notes = notes;
+        targetLed.protectedFromDrawings = protectedFromDrawings;
+        targetLed.isUserCreated = true;
       } else {
-        const palette = ["#4f46e5", "#10b981", "#0ea5e9", "#ec4899", "#8b5cf6", "#14b8a6", "#f97316"];
-        const created = {
+        const palette = ["#16a34a", "#ea580c", "#0d9488", "#d97706", "#15803d", "#c2410c"];
+        targetLed = {
           id: uid("led"), name, type, aliases, notes,
           isUserCreated: true,
           protectedFromDrawings,
-          color: type === "drawings" ? "#f59e0b" : palette[(state.ledgers || []).length % palette.length]
+          color: type === "drawings" ? "#d97706" : palette[(state.ledgers || []).length % palette.length]
         };
-        state.ledgers.push(created);
-        selectedLedgerId = created.id;
+        state.ledgers.push(targetLed);
+        selectedLedgerId = targetLed.id;
       }
+
+      let linkedCount = 0;
+      for (const t of state.transactions || []) {
+        if (selectedTxSet.has(t.id)) {
+          t.ledgerId = targetLed.id;
+          t.keepSeparateLedger = targetLed.type !== "drawings";
+          t.manualLedgerLock = true;
+          linkedCount++;
+        } else if (led && t.ledgerId === targetLed.id) {
+          t.ledgerId = undefined;
+          t.keepSeparateLedger = false;
+          t.manualLedgerLock = false;
+        }
+      }
+
       saveState(); closeModal("sub-modal"); switchView("ledgers");
-      toast(led ? "Ledger updated." : "Separate ledger created & protected.");
+      toast(`${led ? "Ledger updated" : "Separate ledger created"} (${linkedCount} transaction(s) linked).`);
     };
+  }
+
+  function extractHintTokenFromTx(tx) {
+    const raw = String(tx.rawNarration || tx.notes || "");
+    const vpaM = raw.match(/[a-z0-9._-]+@[a-z0-9]+/i);
+    if (vpaM) return vpaM[0];
+    const acctM = raw.match(/\b\d{8,16}\b/);
+    if (acctM && acctM[0] !== tx.refId) return acctM[0];
+    return "";
   }
 
   function openAssignLedgerModal(txId) {
     const tx = (state.transactions || []).find((t) => t.id === txId);
     if (!tx) return;
+    const acc = getAcc(tx.accountId);
+    const pKey = normalizePayeeKey(tx.payee);
+    const otherSamePayeeCount = pKey
+      ? (state.transactions || []).filter((t) => t.id !== tx.id && normalizePayeeKey(t.payee) === pKey).length
+      : 0;
+    const suggestedToken = extractHintTokenFromTx(tx);
     const ledOpts = (state.ledgers || []).map((l) => `<option value="${l.id}" ${tx.ledgerId === l.id ? "selected" : ""}>${l.type === "drawings" ? "💸" : (l.protectedFromDrawings || l.isUserCreated ? "🔒" : "👤")} ${esc(l.name)}</option>`).join("");
-    openSubModal("Assign Separate Ledger / Drawings", `
+    openSubModal("Change / Assign Transaction Ledger", `
       <form id="assign-led-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="text-sm" style="padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:10px;">
-          <strong>${esc(tx.payee)}</strong> &bull; <strong class="money-val">${fmtMoney(txBaseAmount(tx))}</strong>
-          <div class="text-xs muted">${esc(tx.notes || "")}</div>
+        <div class="text-sm" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:10px;">
+          <div class="flex-between">
+            <strong>${esc(tx.payee)}</strong>
+            <strong class="money-val ${tx.type === "income" ? "amount-income" : ""}">${tx.type === "income" ? "+" : "-"}${fmtMoney(txBaseAmount(tx))}</strong>
+          </div>
+          <div class="text-xs muted mt-1">${fmtShortDate(tx.date)} &bull; ${esc(formatAccountLabel(acc))}${tx.refId ? ` &bull; Ref: ${esc(tx.refId)}` : ""}</div>
+          ${(tx.rawNarration || tx.notes) ? `<div class="text-xs muted mt-1" style="word-break:break-word;">Narration: ${esc(tx.rawNarration || tx.notes)}</div>` : ""}
         </div>
         <div class="field">
-          <label>Select Separate Ledger or Drawings</label>
+          <label>Select Ledger for THIS Transaction</label>
           <select id="al-select">
-            <option value="">— Unassigned (Bank General) —</option>
+            <option value="">— Bank General (No Separate Ledger) —</option>
             ${ledOpts}
           </select>
         </div>
         <div class="field">
-          <label>Or Create New Separate Person Ledger (Protected)</label>
-          <input id="al-new-name" placeholder="Type new person/party name (leave blank to use selection above)" value="" />
+          <label>Or Create New Separate Ledger (e.g. for another person with the same name)</label>
+          <input id="al-new-name" placeholder="Type new ledger name (leave blank to use selection above)" value="" />
         </div>
-        <label class="checkbox-label">
-          <input type="checkbox" id="al-apply-similar" checked />
-          <span>Also update matching "${esc(tx.payee)}" entries &amp; protect from Drawings range</span>
-        </label>
+        ${suggestedToken ? `
+          <label class="checkbox-label">
+            <input type="checkbox" id="al-save-alias" checked />
+            <span>Train AI: add keyword <code>${esc(suggestedToken)}</code> to this ledger so future statements match automatically</span>
+          </label>` : ""}
+        ${otherSamePayeeCount > 0 ? `
+          <label class="checkbox-label">
+            <input type="checkbox" id="al-apply-similar" />
+            <span>Also update ${otherSamePayeeCount} other "${esc(tx.payee)}" entry(ies) (unchecked = change ONLY this transaction)</span>
+          </label>` : ""}
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Assignment</button>
+          <button type="submit" class="btn btn-primary">Save Ledger Change</button>
         </div>
       </form>`);
     document.getElementById("assign-led-form").onsubmit = (e) => {
@@ -1773,29 +1948,35 @@
       const chosenLed = targetLedId ? getLedger(targetLedId) : null;
       if (chosenLed && chosenLed.type !== "drawings") {
         chosenLed.protectedFromDrawings = true;
+        chosenLed.isUserCreated = true;
+        const saveAliasChk = document.getElementById("al-save-alias");
+        if (saveAliasChk && saveAliasChk.checked && suggestedToken) {
+          if (!Array.isArray(chosenLed.aliases)) chosenLed.aliases = [];
+          if (!chosenLed.aliases.some((a) => a.toLowerCase() === suggestedToken.toLowerCase())) {
+            chosenLed.aliases.push(suggestedToken);
+          }
+        }
       }
       const keepSep = !!(chosenLed && chosenLed.type !== "drawings");
-      const applyAll = document.getElementById("al-apply-similar").checked;
-      const pKey = normalizePayeeKey(tx.payee);
+      const applyAll = !!document.getElementById("al-apply-similar")?.checked;
       if (applyAll && pKey) {
         let cnt = 0;
         for (const t of state.transactions || []) {
           if (normalizePayeeKey(t.payee) === pKey) {
             t.ledgerId = targetLedId || undefined;
             t.keepSeparateLedger = keepSep;
+            t.manualLedgerLock = true;
             if (targetLedId === "led_drawings" && t.costNature !== "fixed") t.tags = Array.from(new Set([...(t.tags || []), "drawings"]));
             cnt++;
           }
         }
-        tx.ledgerId = targetLedId || undefined;
-        tx.keepSeparateLedger = keepSep;
         learnFromTransaction(tx);
-        toast(`Assigned ${cnt} matching entry(ies) & taught AI.`);
+        toast(`Moved ${cnt} matching entry(ies) to ${chosenLed ? chosenLed.name : "Bank General"}.`);
       } else {
         tx.ledgerId = targetLedId || undefined;
         tx.keepSeparateLedger = keepSep;
-        learnFromTransaction(tx);
-        toast("Ledger assignment saved.");
+        tx.manualLedgerLock = true;
+        toast(`Updated this transaction's ledger to ${chosenLed ? chosenLed.name : "Bank General"}.`);
       }
       saveState();
       closeModal("sub-modal");
@@ -1815,18 +1996,39 @@
       if (ledgerAccountFilter === "all") return true;
       return t.accountId === ledgerAccountFilter || t.toAccountId === ledgerAccountFilter;
     };
-    const isRowInflow = (t) => {
+    const isRowInflow = (t, accId = ledgerAccountFilter) => {
       if (t.type === "income") return true;
-      if (t.type === "transfer" && ledgerAccountFilter !== "all" && t.toAccountId === ledgerAccountFilter) return true;
+      if (t.type === "transfer" && accId !== "all" && t.toAccountId === accId) return true;
       return false;
     };
-    const isRowOutflow = (t) => {
+    const isRowOutflow = (t, accId = ledgerAccountFilter) => {
       if (t.type === "expense") return true;
-      if (t.type === "transfer" && ledgerAccountFilter !== "all" && t.accountId === ledgerAccountFilter) return true;
+      if (t.type === "transfer" && accId !== "all" && t.accountId === accId) return true;
       return false;
     };
 
-    // Per-ledger stats across selected date range (keeps ALL parties separate in Ledger Directory!)
+    const computeAccountPeriodSummary = (accId) => {
+      let openB = 0, dr = 0, cr = 0, count = 0;
+      openB = (state.accounts || [])
+        .filter((a) => accId === "all" || a.id === accId)
+        .reduce((s, a) => s + (Number(a.initialBalance) || 0), 0);
+      for (const t of state.transactions || []) {
+        if (accId !== "all" && t.accountId !== accId && t.toAccountId !== accId) continue;
+        const d = new Date(t.date);
+        const amt = txBaseAmount(t);
+        if (d < start) {
+          if (isRowInflow(t, accId)) openB += amt;
+          else if (isRowOutflow(t, accId)) openB -= amt;
+        } else if (d <= end) {
+          if (isRowInflow(t, accId)) { dr += amt; count++; }
+          else if (isRowOutflow(t, accId)) { cr += amt; count++; }
+        }
+      }
+      const closeB = Math.round((openB + dr - cr) * 100) / 100;
+      return { openB, dr, cr, closeB, count };
+    };
+
+    // Per-ledger stats across selected date range (keeps ALL parties separate in Directory & Sidebar!)
     const ledSums = {};
     for (const l of state.ledgers || []) ledSums[l.id] = { dr: 0, cr: 0, count: 0 };
     for (const t of (state.transactions || [])) {
@@ -1842,7 +2044,8 @@
 
     const subTabsHtml = `
       <div class="ledger-subtabs">
-        <button type="button" class="tier-tab ${ledgerSubView === "bank" ? "active" : ""}" id="led-tab-bank">🏦 Bank &amp; Party Ledger</button>
+        <button type="button" class="tier-tab ${ledgerSubView === "bank" ? "active" : ""}" id="led-tab-bank">📒 Master &amp; Active T-Ledger</button>
+        <button type="button" class="tier-tab ${ledgerSubView === "banks_summary" ? "active" : ""}" id="led-tab-banks-sum">🏛️ Banks Summary (${(state.accounts || []).length})</button>
         <button type="button" class="tier-tab ${ledgerSubView === "directory" ? "active" : ""}" id="led-tab-dir">📑 All Ledgers (${(state.ledgers || []).length})</button>
       </div>`;
 
@@ -1851,7 +2054,7 @@
       <div class="date-range-bar">
         <div class="ledger-bar-primary">
           <select id="led-acc-select">
-            <option value="all">All Bank Accounts</option>
+            <option value="all" ${ledgerAccountFilter === "all" ? "selected" : ""}>🌐 Master Ledger (All Bank Accounts)</option>
             ${(state.accounts || []).map((a) => `<option value="${a.id}" ${ledgerAccountFilter === a.id ? "selected" : ""}>${esc(formatAccountLabel(a))}</option>`).join("")}
           </select>
           <button type="button" class="btn btn-secondary btn-xs" id="led-add-bank-btn" title="Add Bank Account">+ Bank</button>
@@ -1862,18 +2065,95 @@
             <input id="led-month-pick" type="month" value="${curStartStr.slice(0, 7)}" title="Jump to Month" />
             <label class="inline-date-field"><span class="text-xs muted">From</span><input id="led-from-date" type="date" value="${curStartStr}" /></label>
             <label class="inline-date-field"><span class="text-xs muted">To</span><input id="led-to-date" type="date" value="${curEndStr}" /></label>
-            <button type="button" class="btn btn-secondary btn-sm" id="new-ledger-btn">+ New Ledger</button>
-            <button type="button" class="btn btn-primary btn-sm" id="ai-sync-ledgers-btn">✨ AI Fetch Party Ledgers</button>
+            <button type="button" class="btn btn-primary btn-sm" id="new-ledger-btn">+ New Ledger</button>
+            <button type="button" class="btn btn-warm btn-sm" id="ai-sync-ledgers-btn">✨ AI Match Ledgers</button>
           </div>
         </details>
       </div>`;
 
-    // SUB-VIEW 2: All Ledgers Line-Wise Directory (NO Drawings range option here!)
+    // SUB-VIEW 2: All Bank Accounts Summary
+    if (ledgerSubView === "banks_summary") {
+      const masterSum = computeAccountPeriodSummary("all");
+      const accSummaries = (state.accounts || []).map((a) => ({ acc: a, ...computeAccountPeriodSummary(a.id) }));
+      root.innerHTML = `
+        ${subTabsHtml}
+        ${commonToolbarHtml}
+        <div class="card" style="padding:0;overflow:hidden;">
+          <div class="card-header" style="padding:14px 16px;margin:0;border-bottom:1px solid var(--border);">
+            <div>
+              <h3 class="card-title">Summary of All Bank Accounts (${esc(label)})</h3>
+              <p class="card-subtitle">Click any bank row to open its Dr./Cr. T-Ledger, or open the combined Master Ledger</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="bs-open-master">📒 Open Master Ledger</button>
+          </div>
+          <div class="table-wrap" style="border:none;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Bank / Account</th>
+                  <th>Type</th>
+                  <th class="text-right">Opening Bal</th>
+                  <th class="text-right">Dr. Inflows</th>
+                  <th class="text-right">Cr. Outflows</th>
+                  <th class="text-right">Closing Bal</th>
+                  <th class="text-right">Entries</th>
+                  <th class="text-right">Open</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="background:var(--primary-soft);">
+                  <td><strong>🌐 Master Ledger (All Bank Accounts)</strong></td>
+                  <td><span class="tag-chip">COMBINED</span></td>
+                  <td class="text-right money-val">${fmtMoney(masterSum.openB)}</td>
+                  <td class="text-right money-val amount-income">${fmtMoney(masterSum.dr)}</td>
+                  <td class="text-right money-val" style="color:var(--orange);">${fmtMoney(masterSum.cr)}</td>
+                  <td class="text-right money-val"><strong>${fmtMoney(masterSum.closeB)}</strong></td>
+                  <td class="text-right">${masterSum.count}</td>
+                  <td class="text-right"><button type="button" class="btn btn-primary btn-xs" data-open-bank-led="all">Open T-Ledger</button></td>
+                </tr>
+                ${accSummaries.map(({ acc, openB, dr, cr, closeB, count }) => `
+                  <tr>
+                    <td>
+                      <strong>${esc(formatAccountLabel(acc))}</strong>
+                      ${acc.bankName ? `<div class="text-xs muted">${esc(acc.bankName)}</div>` : ""}
+                    </td>
+                    <td><span class="tag-chip">${esc((acc.type || "bank").toUpperCase())}</span></td>
+                    <td class="text-right money-val">${fmtMoney(openB)}</td>
+                    <td class="text-right money-val amount-income">${fmtMoney(dr)}</td>
+                    <td class="text-right money-val" style="color:var(--orange);">${fmtMoney(cr)}</td>
+                    <td class="text-right money-val" style="color:${closeB >= 0 ? "var(--emerald)" : "var(--rose)"};"><strong>${fmtMoney(closeB)}</strong></td>
+                    <td class="text-right">${count}</td>
+                    <td class="text-right"><button type="button" class="btn btn-secondary btn-xs" data-open-bank-led="${acc.id}">Open T-Ledger</button></td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+
+      bindLedgerCommonEvents(root);
+      document.getElementById("bs-open-master").onclick = () => {
+        selectedLedgerId = "bank_all";
+        ledgerAccountFilter = "all";
+        ledgerSubView = "bank";
+        renderLedgersView(root);
+      };
+      root.querySelectorAll("[data-open-bank-led]").forEach((b) => {
+        b.onclick = () => {
+          selectedLedgerId = "bank_all";
+          ledgerAccountFilter = b.dataset.openBankLed;
+          ledgerSubView = "bank";
+          renderLedgersView(root);
+        };
+      });
+      return;
+    }
+
+    // SUB-VIEW 3: All Ledgers Line-Wise Directory
     if (ledgerSubView === "directory") {
       const q = ledgerDirSearch.trim().toLowerCase();
       const rows = (state.ledgers || []).filter((l) => {
         if (ledgerDirType !== "all" && l.type !== ledgerDirType) return false;
-        if (q && !l.name.toLowerCase().includes(q) && !(l.notes || "").toLowerCase().includes(q)) return false;
+        if (q && !l.name.toLowerCase().includes(q) && !(l.notes || "").toLowerCase().includes(q) && !(l.aliases || []).join(" ").toLowerCase().includes(q)) return false;
         return true;
       });
 
@@ -1881,7 +2161,7 @@
         ${subTabsHtml}
         ${commonToolbarHtml}
         <div class="filter-bar">
-          <input id="led-dir-search" class="search-box" type="search" placeholder="Search person, party, drawings, or vendor ledger..." value="${esc(ledgerDirSearch)}" />
+          <input id="led-dir-search" class="search-box" type="search" placeholder="Search person, party, drawings, vendor, or alias..." value="${esc(ledgerDirSearch)}" />
           <select id="led-dir-type">
             <option value="all" ${ledgerDirType === "all" ? "selected" : ""}>All Ledger Types</option>
             <option value="person" ${ledgerDirType === "person" ? "selected" : ""}>Personal / Party Accounts</option>
@@ -1894,9 +2174,10 @@
         <div class="card" style="padding:0;overflow:hidden;">
           <div class="card-header" style="padding:14px 16px;margin:0;border-bottom:1px solid var(--border);">
             <div>
-              <h3 class="card-title">All Party &amp; Separate Ledgers — Line-by-Line (${rows.length})</h3>
-              <p class="card-subtitle">All transaction parties are kept separately here for ${esc(label)}. Click any ledger line to view its Dr/Cr account.</p>
+              <h3 class="card-title">All Party &amp; Separate Ledgers (${rows.length})</h3>
+              <p class="card-subtitle">Click any ledger to view its Dr/Cr account or edit linked transactions &amp; AI keywords for ${esc(label)}</p>
             </div>
+            <button type="button" class="btn btn-primary btn-sm" id="dir-new-led-btn">+ Add Ledger &amp; Link Entries</button>
           </div>
           <div class="table-wrap" style="border:none;">
             <table class="data-table">
@@ -1905,7 +2186,7 @@
                   <th>#</th>
                   <th>Ledger / Party Name</th>
                   <th>Type</th>
-                  <th>Rule Protection</th>
+                  <th>AI Keywords &amp; Protection</th>
                   <th class="text-right">Entries</th>
                   <th class="text-right">Dr. Inflows</th>
                   <th class="text-right">Cr. Outflows</th>
@@ -1932,26 +2213,29 @@
                         ${l.type === "drawings"
                           ? `<span class="badge cost-pill-variable">Drawings Bucket</span>`
                           : isProt
-                            ? `<span class="badge delta-up">Protected (Always Separate)</span>`
-                            : `<span class="badge delta-neutral">Auto Party (Follows Range)</span>`}
+                            ? `<span class="badge delta-up">Protected &amp; AI-Trained</span>`
+                            : `<span class="badge delta-neutral">Auto Party</span>`}
+                        ${(l.aliases && l.aliases.length) ? `<div class="text-xs muted mt-1">${l.aliases.map((a) => esc(a)).join(", ")}</div>` : ""}
                       </td>
                       <td class="text-right">${st.count}</td>
                       <td class="text-right money-val amount-income">${fmtMoney(st.dr)}</td>
-                      <td class="text-right money-val">${fmtMoney(st.cr)}</td>
+                      <td class="text-right money-val" style="color:var(--orange);">${fmtMoney(st.cr)}</td>
                       <td class="text-right money-val" style="color:${netL >= 0 ? "var(--emerald)" : "var(--rose)"};"><strong>${fmtMoney(netL, null, true)}</strong></td>
                       <td class="text-right" style="white-space:nowrap;">
                         ${l.type !== "drawings" ? `<button type="button" class="btn btn-ghost btn-xs" data-toggle-prot="${l.id}">${isProt ? "Unprotect" : "Protect"}</button>` : ""}
-                        <button type="button" class="btn btn-ghost btn-xs" data-edit-led="${l.id}">Edit</button>
+                        <button type="button" class="btn btn-secondary btn-xs" data-edit-led="${l.id}">Edit / Link</button>
                         ${l.id !== "led_drawings" ? `<button type="button" class="btn btn-ghost btn-xs" style="color:var(--rose);" data-del-led="${l.id}">Del</button>` : ""}
                       </td>
                     </tr>`;
-                }).join("") : `<tr><td colspan="9" class="muted text-sm" style="text-align:center;padding:34px;">No separate ledgers found. Click <strong>+ New Ledger</strong> or <strong>✨ AI Fetch Party Ledgers</strong>.</td></tr>`}
+                }).join("") : `<tr><td colspan="9" class="muted text-sm" style="text-align:center;padding:34px;">No separate ledgers found. Click <strong>+ New Ledger</strong> or <strong>✨ AI Match Ledgers</strong>.</td></tr>`}
               </tbody>
             </table>
           </div>
         </div>`;
 
       bindLedgerCommonEvents(root);
+      const dirNewBtn = document.getElementById("dir-new-led-btn");
+      if (dirNewBtn) dirNewBtn.onclick = () => openLedgerModal();
       document.getElementById("led-dir-search").oninput = (e) => {
         ledgerDirSearch = e.target.value;
         const pos = e.target.selectionStart;
@@ -1979,7 +2263,7 @@
         b.onclick = () => {
           const lid = b.dataset.delLed;
           for (const t of state.transactions || []) {
-            if (t.ledgerId === lid) { t.ledgerId = undefined; t.keepSeparateLedger = false; }
+            if (t.ledgerId === lid) { t.ledgerId = undefined; t.keepSeparateLedger = false; t.manualLedgerLock = false; }
           }
           state.ledgers = (state.ledgers || []).filter((x) => x.id !== lid);
           if (selectedLedgerId === lid) selectedLedgerId = "bank_all";
@@ -1989,7 +2273,7 @@
       return;
     }
 
-    // SUB-VIEW 1: Bank & Party Ledger (T-Account + Line-Wise Column + Drawings Figure Range)
+    // SUB-VIEW 1: Master Bank Ledger & Active T-Ledger (Clean T-Account without redundant Opening/Net cards!)
     const dRule = state.settings.drawingsRule || { enabled: false, min: 1, max: 500, side: "debits" };
     const matchesLed = (t) => (!activeLed ? true : t.ledgerId === activeLed.id);
     const allEligible = (state.transactions || []).filter((t) => matchesAcc(t) && matchesLed(t));
@@ -2024,11 +2308,8 @@
     const shouldConsolidateToDrawings = (t, amt, inflow) => {
       if (activeLed || !dRule.enabled) return false;
       const led = getLedger(t.ledgerId);
-      // Explicit Drawings ledger always consolidates into Drawings summary when enabled
       if (t.ledgerId === "led_drawings") return true;
-      // Exception: User-created / Protected Separate Ledgers or explicitly pinned entries are NEVER hampered!
-      if (t.keepSeparateLedger || (led && (led.protectedFromDrawings || led.isUserCreated))) return false;
-      // Check side filter & figure range
+      if (t.keepSeparateLedger || t.manualLedgerLock || (led && (led.protectedFromDrawings || led.isUserCreated))) return false;
       if (dRule.side === "debits" && inflow) return false;
       const minV = Number(dRule.min) || 0;
       const maxV = Number(dRule.max) || 0;
@@ -2054,17 +2335,36 @@
       (openingBal < 0 ? Math.abs(openingBal) : 0) + crTxSum + (closingBal > 0 ? closingBal : 0)
     );
 
+    const txSearchQ = ledgerTxSearch.trim().toLowerCase();
+    const matchesTxSearch = (t) => {
+      if (!txSearchQ) return true;
+      const hay = `${t.payee || ""} ${t.rawNarration || ""} ${t.notes || ""} ${t.refId || ""} ${getCat(t.category).name} ${getLedger(t.ledgerId)?.name || ""} ${txBaseAmount(t)}`.toLowerCase();
+      return hay.includes(txSearchQ);
+    };
+    const visibleDrRows = txSearchQ ? drRows.filter(({ tx }) => matchesTxSearch(tx)) : drRows;
+    const visibleCrRows = txSearchQ ? crRows.filter(({ tx }) => matchesTxSearch(tx)) : crRows;
+    const visibleInRange = txSearchQ ? inRange.filter(matchesTxSearch) : inRange;
+
     const renderLedChip = (t) => {
       const led = getLedger(t.ledgerId);
       if (led) {
         const icon = led.type === "drawings" ? "💸" : (led.protectedFromDrawings || led.isUserCreated ? "🔒" : "👤");
-        return `<button type="button" class="ledger-chip-btn" data-assign-led="${t.id}" title="Click to assign Separate Ledger or Drawings">${icon} ${esc(led.name)}</button>`;
+        return `<button type="button" class="ledger-chip-btn" data-assign-led="${t.id}" title="Click to change this transaction's ledger">${icon} ${esc(led.name)} ▾</button>`;
       }
-      return `<button type="button" class="ledger-chip-btn" data-assign-led="${t.id}" style="color:var(--text-muted);" title="Assign to Separate Ledger or Drawings">+ Assign</button>`;
+      return `<button type="button" class="ledger-chip-btn" data-assign-led="${t.id}" style="color:var(--text-muted);" title="Assign to Separate Ledger or Drawings">+ Change Ledger</button>`;
+    };
+
+    const renderTxContextMeta = (t) => {
+      const accLabel = ledgerAccountFilter === "all" ? getAcc(t.accountId).name : "";
+      const rawHint = String(t.rawNarration || "").trim();
+      const shortRaw = rawHint && rawHint.toLowerCase() !== String(t.payee || "").toLowerCase()
+        ? rawHint.slice(0, 56) + (rawHint.length > 56 ? "…" : "")
+        : "";
+      return `${esc(getCat(t.category).name)}${accLabel ? ` &bull; ${esc(accLabel)}` : ""}${t.refId ? ` &bull; Ref: ${esc(t.refId)}` : ""}${shortRaw ? `<div class="text-xs muted" style="opacity:.78;">${esc(shortRaw)}</div>` : ""}`;
     };
 
     const renderConsolidatedDrawingsRow = (items, sidePrefix) => {
-      if (!items.length) return "";
+      if (!items.length || txSearchQ) return "";
       const sumAmt = items.reduce((s, x) => s + x.amt, 0);
       return `
         <tr style="background:var(--amber-soft);">
@@ -2092,14 +2392,14 @@
     };
 
     const drBodyHtml = `
-      ${openingBal > 0.009 && !activeLed ? `
+      ${openingBal > 0.009 && !activeLed && !txSearchQ ? `
         <tr style="background:var(--emerald-soft);">
           <td class="text-xs muted">${esc(curStartStr)}</td>
           <td><strong>To Balance b/d (Opening)</strong><div class="text-xs muted">Opening balance brought forward</div></td>
           <td class="text-right money-val amount-income">${fmtMoney(openingBal)}</td>
         </tr>` : ""}
       ${renderConsolidatedDrawingsRow(consolidatedDrawingsDr, "To")}
-      ${drRows.map(({ tx, amt }) => `
+      ${visibleDrRows.map(({ tx, amt }) => `
         <tr>
           <td class="text-xs muted" style="white-space:nowrap;">${fmtShortDate(tx.date)}</td>
           <td>
@@ -2107,12 +2407,12 @@
               <strong>To ${esc(tx.payee)}</strong>
               ${renderLedChip(tx)}
             </div>
-            <div class="text-xs muted">${esc(getCat(tx.category).name)} &bull; ${esc(tx.method || "")}${tx.refId ? ` &bull; ${esc(tx.refId)}` : ""}</div>
+            <div class="text-xs muted">${renderTxContextMeta(tx)}</div>
           </td>
           <td class="text-right money-val amount-income"><strong>${fmtMoney(amt)}</strong></td>
         </tr>`).join("")}
-      ${!drRows.length && !consolidatedDrawingsDr.length && !(openingBal > 0.009 && !activeLed) ? `<tr><td colspan="3" class="muted text-sm" style="text-align:center;padding:28px;">No Dr. Side inflows in this period.</td></tr>` : ""}
-      ${closingBal < -0.009 && !activeLed ? `
+      ${!visibleDrRows.length && (!consolidatedDrawingsDr.length || txSearchQ) && !(openingBal > 0.009 && !activeLed && !txSearchQ) ? `<tr><td colspan="3" class="muted text-sm" style="text-align:center;padding:28px;">No matching Dr. Side inflows.</td></tr>` : ""}
+      ${closingBal < -0.009 && !activeLed && !txSearchQ ? `
         <tr style="background:var(--surface-2);">
           <td class="text-xs muted">${esc(curEndStr)}</td>
           <td><strong>To Balance c/d (Overdraft Closing)</strong></td>
@@ -2120,14 +2420,14 @@
         </tr>` : ""}`;
 
     const crBodyHtml = `
-      ${openingBal < -0.009 && !activeLed ? `
-        <tr style="background:var(--rose-soft);">
+      ${openingBal < -0.009 && !activeLed && !txSearchQ ? `
+        <tr style="background:var(--orange-soft);">
           <td class="text-xs muted">${esc(curStartStr)}</td>
           <td><strong>By Balance b/d (Opening Overdraft)</strong></td>
           <td class="text-right money-val">${fmtMoney(Math.abs(openingBal))}</td>
         </tr>` : ""}
       ${renderConsolidatedDrawingsRow(consolidatedDrawingsCr, "By")}
-      ${crRows.map(({ tx, amt }) => `
+      ${visibleCrRows.map(({ tx, amt }) => `
         <tr>
           <td class="text-xs muted" style="white-space:nowrap;">${fmtShortDate(tx.date)}</td>
           <td>
@@ -2135,19 +2435,19 @@
               <strong>By ${esc(tx.payee)}</strong>
               ${renderLedChip(tx)}
             </div>
-            <div class="text-xs muted">${esc(getCat(tx.category).name)} &bull; ${esc(tx.method || "")}${tx.refId ? ` &bull; ${esc(tx.refId)}` : ""}</div>
+            <div class="text-xs muted">${renderTxContextMeta(tx)}</div>
           </td>
           <td class="text-right money-val"><strong>${fmtMoney(amt)}</strong></td>
         </tr>`).join("")}
-      ${!crRows.length && !consolidatedDrawingsCr.length && !(openingBal < -0.009 && !activeLed) ? `<tr><td colspan="3" class="muted text-sm" style="text-align:center;padding:28px;">No Cr. Side outflows in this period.</td></tr>` : ""}
-      ${closingBal > 0.009 && !activeLed ? `
+      ${!visibleCrRows.length && (!consolidatedDrawingsCr.length || txSearchQ) && !(openingBal < -0.009 && !activeLed && !txSearchQ) ? `<tr><td colspan="3" class="muted text-sm" style="text-align:center;padding:28px;">No matching Cr. Side outflows.</td></tr>` : ""}
+      ${closingBal > 0.009 && !activeLed && !txSearchQ ? `
         <tr style="background:var(--primary-soft);">
           <td class="text-xs muted">${esc(curEndStr)}</td>
           <td><strong>By Balance c/d (Closing Balance)</strong><div class="text-xs muted">Carried forward to next period</div></td>
           <td class="text-right money-val"><strong>${fmtMoney(closingBal)}</strong></td>
         </tr>` : ""}`;
 
-    const combinedRowsHtml = inRange.map((t) => {
+    const combinedRowsHtml = visibleInRange.map((t) => {
       const inflow = isRowInflow(t);
       const amt = txBaseAmount(t);
       return `
@@ -2158,27 +2458,31 @@
               <strong>${inflow ? "To" : "By"} ${esc(t.payee)}</strong>
               ${renderLedChip(t)}
             </div>
-            <div class="text-xs muted">${esc(getCat(t.category).name)} &bull; ${esc(t.method || "")}</div>
+            <div class="text-xs muted">${renderTxContextMeta(t)}</div>
           </td>
           <td class="text-right money-val amount-income">${inflow ? fmtMoney(amt) : ""}</td>
           <td class="text-right money-val">${!inflow ? fmtMoney(amt) : ""}</td>
         </tr>`;
-    }).join("") || `<tr><td colspan="4" class="muted text-sm" style="text-align:center;padding:28px;">No entries in selected range.</td></tr>`;
+    }).join("") || `<tr><td colspan="4" class="muted text-sm" style="text-align:center;padding:28px;">No matching entries in selected range.</td></tr>`;
 
     const lineSearchQ = ledgerLineSearch.trim().toLowerCase();
-    const sidebarLedgers = (state.ledgers || []).filter((l) => !lineSearchQ || l.name.toLowerCase().includes(lineSearchQ));
+    const sidebarLedgers = (state.ledgers || []).filter((l) => !lineSearchQ || l.name.toLowerCase().includes(lineSearchQ) || (l.aliases || []).join(" ").toLowerCase().includes(lineSearchQ));
+    const bankChipsHtml = (state.accounts || []).map((a) => {
+      const s = computeAccountPeriodSummary(a.id);
+      return `<button type="button" class="bank-chip ${ledgerAccountFilter === a.id && !activeLed ? "active" : ""}" data-pick-bank="${a.id}">${esc(a.name)} <span class="muted money-val">${fmtMoney(s.closeB)}</span></button>`;
+    }).join("");
 
     root.innerHTML = `
       ${subTabsHtml}
       <div class="date-range-bar">
         <div class="ledger-bar-primary">
           <select id="led-view-select">
-            <option value="bank_all" ${selectedLedgerId === "bank_all" ? "selected" : ""}>🏦 Bank Ledger (Final Dr/Cr)</option>
+            <option value="bank_all" ${selectedLedgerId === "bank_all" ? "selected" : ""}>📒 Master Bank Ledger (Final Dr/Cr)</option>
             ${(state.ledgers || []).map((l) => `<option value="${l.id}" ${selectedLedgerId === l.id ? "selected" : ""}>${l.type === "drawings" ? "💸" : (l.protectedFromDrawings || l.isUserCreated ? "🔒" : "👤")} ${esc(l.name)}</option>`).join("")}
           </select>
           <div id="led-acc-wrap" class="flex-gap">
             <select id="led-acc-select">
-              <option value="all">All Bank Accounts</option>
+              <option value="all" ${ledgerAccountFilter === "all" ? "selected" : ""}>🌐 All Bank Accounts (Master)</option>
               ${(state.accounts || []).map((a) => `<option value="${a.id}" ${ledgerAccountFilter === a.id ? "selected" : ""}>${esc(formatAccountLabel(a))}</option>`).join("")}
             </select>
             <button type="button" class="btn btn-secondary btn-xs" id="led-add-bank-btn" title="Add Bank Account">+ Bank</button>
@@ -2190,15 +2494,32 @@
             <input id="led-month-pick" type="month" value="${curStartStr.slice(0, 7)}" title="Jump to Month" />
             <label class="inline-date-field"><span class="text-xs muted">From</span><input id="led-from-date" type="date" value="${curStartStr}" /></label>
             <label class="inline-date-field"><span class="text-xs muted">To</span><input id="led-to-date" type="date" value="${curEndStr}" /></label>
-            <button type="button" class="btn btn-secondary btn-sm" id="new-ledger-btn">+ New Ledger</button>
-            <button type="button" class="btn btn-primary btn-sm" id="ai-sync-ledgers-btn">✨ AI Fetch Party Ledgers</button>
+            <button type="button" class="btn btn-primary btn-sm" id="new-ledger-btn">+ New Ledger</button>
+            <button type="button" class="btn btn-warm btn-sm" id="ai-sync-ledgers-btn">✨ AI Match Ledgers</button>
             <button type="button" class="btn btn-secondary btn-sm" id="export-ledger-excel-btn">📊 Export Excel</button>
             <button type="button" class="btn btn-ghost btn-sm" id="export-ledger-btn">Export CSV</button>
           </div>
         </details>
       </div>
 
-      <!-- Drawings Figure Range Control (ONLY on Bank & Party Ledger page) -->
+      ${!activeLed ? `
+        <div class="bank-summary-strip">
+          <button type="button" class="bank-chip ${ledgerAccountFilter === "all" ? "active" : ""}" data-pick-bank="all">🌐 Master Ledger (All Banks)</button>
+          ${bankChipsHtml}
+          <button type="button" class="btn btn-ghost btn-xs" id="led-jump-banks-sum">🏛️ Full Banks Summary &rarr;</button>
+        </div>` : `
+        <div class="flex-between mb-3" style="padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px;flex-wrap:wrap;gap:8px;">
+          <div>
+            <strong>${activeLed.type === "drawings" ? "💸" : "🔒"} Viewing Separate Ledger: ${esc(activeLed.name)}</strong>
+            <span class="tag-chip">${esc(activeLed.type)}</span>
+            ${activeLed.protectedFromDrawings || activeLed.isUserCreated ? `<span class="badge delta-up">Protected &amp; AI-Trained</span>` : ""}
+          </div>
+          <div class="flex-gap">
+            <button type="button" class="btn btn-primary btn-xs" id="edit-active-led-btn">Edit / Link Transactions</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-pick-led="bank_all">&larr; Back to Master Bank Ledger</button>
+          </div>
+        </div>`}
+
       ${!activeLed ? `
         <div class="drawings-rule-card">
           <div class="drawings-rule-head">
@@ -2206,7 +2527,7 @@
               <input type="checkbox" id="led-drawings-enabled" ${dRule.enabled ? "checked" : ""} />
               <span><strong>Consolidate Drawings Figure Range</strong></span>
             </label>
-            <div class="text-xs muted">Consolidates range entries under Drawings in Bank Ledger — user-created &amp; 🔒 Protected Separate Ledgers stay intact.</div>
+            <div class="text-xs muted">Consolidates range entries under Drawings in Master Ledger — user-created &amp; 🔒 Protected Separate Ledgers stay intact.</div>
           </div>
           <div class="drawings-rule-controls">
             <label class="inline-date-field"><span class="text-xs muted">Min ₹</span><input id="led-draw-min" type="number" min="0" step="50" value="${Number(dRule.min) || 0}" /></label>
@@ -2217,34 +2538,32 @@
             </select>
             <button type="button" class="btn btn-primary btn-xs" id="led-draw-apply-btn">Apply Range</button>
           </div>
-        </div>` : `
-        <div class="flex-between mb-3" style="padding:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px;flex-wrap:wrap;gap:8px;">
-          <div>
-            <strong>${activeLed.type === "drawings" ? "💸" : "🔒"} Viewing Separate Ledger: ${esc(activeLed.name)}</strong>
-            <span class="tag-chip">${esc(activeLed.type)}</span>
-            ${activeLed.protectedFromDrawings || activeLed.isUserCreated ? `<span class="badge delta-up">Protected from Drawings Range</span>` : ""}
-          </div>
-          <div class="flex-gap">
-            <button type="button" class="btn btn-secondary btn-xs" id="edit-active-led-btn">Edit Ledger</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-pick-led="bank_all">&larr; Back to Final Bank Ledger</button>
-          </div>
-        </div>`}
+        </div>` : ""}
+
+      <div class="mb-2">
+        <button type="button" class="btn btn-secondary btn-sm w-full mobile-led-picker-btn" id="toggle-mob-ledgers-btn">
+          ${mobileLedgersOpen ? "▲ Hide Ledgers &amp; Search" : `🔍 Search &amp; Switch Separate Ledgers (${(state.ledgers || []).length})`}
+        </button>
+      </div>
 
       <div class="ledger-split-layout">
-        <!-- Line-by-Line All Ledgers Column (Desktop sidebar column) -->
-        <aside class="ledger-line-col desktop-only-panel">
+        <!-- Searchable All Ledgers Column (Desktop sidebar + toggleable on Mobile) -->
+        <aside class="ledger-line-col desktop-only-panel ${mobileLedgersOpen ? "mobile-open" : ""}">
           <div class="ledger-line-col-head">
-            <div class="flex-between">
+            <div class="flex-between" style="gap:6px;">
               <strong class="text-sm">All Ledgers (${(state.ledgers || []).length})</strong>
-              <button type="button" class="link-btn text-xs" id="open-dir-tab-link">Full List &rarr;</button>
+              <div class="flex-gap">
+                <button type="button" class="btn btn-primary btn-xs" id="side-new-led-btn">+ Add</button>
+                <button type="button" class="link-btn text-xs" id="open-dir-tab-link">List &rarr;</button>
+              </div>
             </div>
-            <input id="led-line-search" type="search" placeholder="Filter party line..." value="${esc(ledgerLineSearch)}" style="padding:6px 9px;font-size:12.5px;" />
+            <input id="led-line-search" type="search" placeholder="Search ledger / alias..." value="${esc(ledgerLineSearch)}" style="padding:6px 9px;font-size:12.5px;" />
           </div>
           <div class="ledger-line-list">
             <button type="button" class="ledger-line-row ${selectedLedgerId === "bank_all" ? "active" : ""}" data-pick-led="bank_all">
               <div>
-                <div>🏦 Bank Ledger (Final)</div>
-                <div class="ledger-line-meta">Consolidated Dr/Cr book</div>
+                <div>📒 Master Bank Ledger</div>
+                <div class="ledger-line-meta">${ledgerAccountFilter === "all" ? "All bank accounts combined" : esc(getAcc(ledgerAccountFilter).name)}</div>
               </div>
               <span class="money-val text-xs"><strong>${fmtMoney(closingBal)}</strong></span>
             </button>
@@ -2258,40 +2577,22 @@
                     <div class="truncate">${l.type === "drawings" ? "💸" : isProt ? "🔒" : "👤"} ${esc(l.name)}</div>
                     <div class="ledger-line-meta">${st.count} entries &bull; ${esc(l.type)}</div>
                   </div>
-                  <span class="money-val text-xs" style="color:${netL >= 0 ? "var(--emerald)" : "var(--text-muted)"};">${fmtMoney(Math.abs(netL))}</span>
+                  <span class="money-val text-xs" style="color:${netL >= 0 ? "var(--emerald)" : "var(--orange)"};">${fmtMoney(Math.abs(netL))}</span>
                 </button>`;
             }).join("")}
           </div>
         </aside>
 
-        <!-- T-Account Bank / Party Ledger Pane -->
+        <!-- Clean T-Account Bank / Party Ledger Pane (No redundant Opening/Net KPI boxes!) -->
         <div style="min-width:0;">
-          <div class="kpi-grid">
-            <div class="kpi-card">
-              <span class="kpi-label">${activeLed ? "Ledger Scope" : "Opening Balance"}</span>
-              <div class="kpi-val money-val">${activeLed ? esc(activeLed.type.toUpperCase()) : fmtMoney(openingBal)}</div>
-              <div class="kpi-foot"><span class="delta-pill delta-neutral">${esc(label)}</span></div>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Dr. Side (Inflows / Credits Received)</span>
-              <div class="kpi-val money-val amount-income">${fmtMoney(drTxSum)}</div>
-              <div class="kpi-foot"><span class="delta-pill delta-up">${drRows.length + consolidatedDrawingsDr.length} Dr. entries</span></div>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">Cr. Side (Outflows / Payments)</span>
-              <div class="kpi-val money-val">${fmtMoney(crTxSum)}</div>
-              <div class="kpi-foot"><span class="delta-pill delta-neutral">${crRows.length + consolidatedDrawingsCr.length} Cr. entries</span></div>
-            </div>
-            <div class="kpi-card">
-              <span class="kpi-label">${activeLed ? "Net Party / Drawings" : "Closing Balance"}</span>
-              <div class="kpi-val money-val" style="color:${closingBal >= 0 ? "var(--emerald)" : "var(--rose)"};">${fmtMoney(activeLed ? (drTxSum - crTxSum) : closingBal, null, !!activeLed)}</div>
-              <div class="kpi-foot"><span class="delta-pill delta-neutral">${activeLed ? (drTxSum >= crTxSum ? "Net Inflow" : "Net Outflow") : (dRule.enabled ? "Drawings Rule On" : "Balanced T-Ledger")}</span></div>
-            </div>
+          <div class="ledger-tx-search-bar">
+            <input id="led-tx-search" type="search" placeholder="Search entries in this ledger (name, narration, ref, amount)..." value="${esc(ledgerTxSearch)}" />
+            ${txSearchQ ? `<button type="button" class="btn btn-ghost btn-xs" id="led-tx-search-clear">Clear (${visibleDrRows.length + visibleCrRows.length} shown)</button>` : ""}
           </div>
 
           <div class="ledger-mobile-tabs mb-3">
-            <button type="button" class="tier-tab ${ledgerMobileSide === "dr" ? "active" : ""}" data-mside="dr">Dr. Side (${drRows.length + (consolidatedDrawingsDr.length ? 1 : 0)})</button>
-            <button type="button" class="tier-tab ${ledgerMobileSide === "cr" ? "active" : ""}" data-mside="cr">Cr. Side (${crRows.length + (consolidatedDrawingsCr.length ? 1 : 0)})</button>
+            <button type="button" class="tier-tab ${ledgerMobileSide === "dr" ? "active" : ""}" data-mside="dr">Dr. Side (${visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)})</button>
+            <button type="button" class="tier-tab ${ledgerMobileSide === "cr" ? "active" : ""}" data-mside="cr">Cr. Side (${visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)})</button>
             <button type="button" class="tier-tab ${ledgerMobileSide === "all" ? "active" : ""}" data-mside="all">Combined</button>
           </div>
 
@@ -2299,7 +2600,7 @@
             <div class="card" style="padding:0;overflow:hidden;">
               <div class="table-wrap" style="border:none;">
                 <table class="t-ledger-table">
-                  <thead><tr><th>Date</th><th>Particulars &amp; Separate Ledger</th><th class="text-right">Dr. (Inflow)</th><th class="text-right">Cr. (Outflow)</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Particulars &amp; Change Ledger</th><th class="text-right">Dr. (Inflow)</th><th class="text-right">Cr. (Outflow)</th></tr></thead>
                   <tbody>${combinedRowsHtml}</tbody>
                 </table>
               </div>
@@ -2309,7 +2610,7 @@
               <div class="t-ledger-col ${ledgerMobileSide !== "dr" ? "mobile-hidden" : ""}">
                 <div class="t-ledger-head t-ledger-head-dr">
                   <span>Dr. Side — Receipts / Inflows</span>
-                  <span>${drRows.length + consolidatedDrawingsDr.length} entries</span>
+                  <span>${visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)} entries</span>
                 </div>
                 <div class="t-ledger-body">
                   <table class="t-ledger-table">
@@ -2326,7 +2627,7 @@
               <div class="t-ledger-col ${ledgerMobileSide !== "cr" ? "mobile-hidden" : ""}">
                 <div class="t-ledger-head t-ledger-head-cr">
                   <span>Cr. Side — Payments / Outflows</span>
-                  <span>${crRows.length + consolidatedDrawingsCr.length} entries</span>
+                  <span>${visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)} entries</span>
                 </div>
                 <div class="t-ledger-body">
                   <table class="t-ledger-table">
@@ -2346,6 +2647,16 @@
 
     bindLedgerCommonEvents(root);
     document.getElementById("led-view-select").onchange = (e) => { selectedLedgerId = e.target.value; renderLedgersView(root); };
+    const jumpBanksBtn = document.getElementById("led-jump-banks-sum");
+    if (jumpBanksBtn) jumpBanksBtn.onclick = () => { ledgerSubView = "banks_summary"; renderLedgersView(root); };
+    root.querySelectorAll("[data-pick-bank]").forEach((b) => {
+      b.onclick = () => { ledgerAccountFilter = b.dataset.pickBank; selectedLedgerId = "bank_all"; renderLedgersView(root); };
+    });
+    const mobLedBtn = document.getElementById("toggle-mob-ledgers-btn");
+    if (mobLedBtn) mobLedBtn.onclick = () => { mobileLedgersOpen = !mobileLedgersOpen; renderLedgersView(root); };
+    const sideNewLedBtn = document.getElementById("side-new-led-btn");
+    if (sideNewLedBtn) sideNewLedBtn.onclick = () => openLedgerModal();
+
     const lineSearchInp = document.getElementById("led-line-search");
     if (lineSearchInp) {
       lineSearchInp.oninput = (e) => {
@@ -2356,6 +2667,19 @@
         if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
       };
     }
+    const txSearchInp = document.getElementById("led-tx-search");
+    if (txSearchInp) {
+      txSearchInp.oninput = (e) => {
+        ledgerTxSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderLedgersView(root);
+        const inp = document.getElementById("led-tx-search");
+        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
+      };
+    }
+    const txSearchClear = document.getElementById("led-tx-search-clear");
+    if (txSearchClear) txSearchClear.onclick = () => { ledgerTxSearch = ""; renderLedgersView(root); };
+
     const dirTabLink = document.getElementById("open-dir-tab-link");
     if (dirTabLink) dirTabLink.onclick = () => { ledgerSubView = "directory"; renderLedgersView(root); };
     const editActiveBtn = document.getElementById("edit-active-led-btn");
@@ -2417,7 +2741,11 @@
     };
 
     root.querySelectorAll("[data-pick-led]").forEach((b) => {
-      b.onclick = () => { selectedLedgerId = b.dataset.pickLed; renderLedgersView(root); };
+      b.onclick = () => {
+        selectedLedgerId = b.dataset.pickLed;
+        mobileLedgersOpen = false;
+        renderLedgersView(root);
+      };
     });
     root.querySelectorAll("[data-mside]").forEach((b) => {
       b.onclick = () => { ledgerMobileSide = b.dataset.mside; renderLedgersView(root); };
@@ -2431,6 +2759,8 @@
 
     function bindLedgerCommonEvents(scopeRoot) {
       document.getElementById("led-tab-bank").onclick = () => { ledgerSubView = "bank"; renderLedgersView(scopeRoot); };
+      const bsTab = document.getElementById("led-tab-banks-sum");
+      if (bsTab) bsTab.onclick = () => { ledgerSubView = "banks_summary"; renderLedgersView(scopeRoot); };
       document.getElementById("led-tab-dir").onclick = () => { ledgerSubView = "directory"; renderLedgersView(scopeRoot); };
       document.getElementById("led-acc-select").onchange = (e) => { ledgerAccountFilter = e.target.value; renderLedgersView(scopeRoot); };
       document.getElementById("led-add-bank-btn").onclick = () => {
@@ -2466,11 +2796,13 @@
       document.getElementById("new-ledger-btn").onclick = () => openLedgerModal();
       document.getElementById("ai-sync-ledgers-btn").onclick = async () => {
         const btn = document.getElementById("ai-sync-ledgers-btn");
-        btn.disabled = true; btn.textContent = "Fetching…";
+        btn.disabled = true; btn.textContent = "Matching…";
         try {
           const res = await runHybridAIClassification(state.transactions || [], { onlyUncertain: true });
           let linked = 0;
+          const cache = buildLedgerMatchCache();
           for (const t of state.transactions || []) {
+            if (t.manualLedgerLock) continue;
             const rawSrc = t.rawNarration || t.notes || "";
             if (rawSrc && /^(imps|mmt|neft|rtgs|upi|by transfer|to transfer)/i.test(t.payee || "")) {
               const reparsed = parseBankNarration(rawSrc, t.type === "income");
@@ -2480,17 +2812,17 @@
               }
             }
             const before = t.ledgerId;
-            autoAssignLedgerForTx(t, rawSrc, true);
+            autoAssignLedgerForTx(t, rawSrc, true, cache);
             if (t.ledgerId !== before) linked++;
           }
           await saveState();
           updateSidebarMeta();
           renderLedgersView(scopeRoot);
-          toast(`✨ Synced ledgers: ${linked} entry(ies) linked via ${res.source}.`);
+          toast(`✨ Matched ledgers: ${linked} entry(ies) linked via ${res.source}.`);
         } catch (err) {
-          toast("Ledger AI sync failed: " + err.message);
+          toast("Ledger AI match failed: " + err.message);
         } finally {
-          btn.disabled = false; btn.textContent = "✨ AI Fetch Party Ledgers";
+          btn.disabled = false; btn.textContent = "✨ AI Match Ledgers";
         }
       };
     }
@@ -2545,13 +2877,14 @@
     const activeFilterCount = (txFilters.type !== "all" ? 1 : 0)
       + (txFilters.category !== "all" ? 1 : 0)
       + (txFilters.account !== "all" ? 1 : 0)
+      + (txFilters.ledger && txFilters.ledger !== "all" ? 1 : 0)
       + (txFilters.dateFrom ? 1 : 0)
       + (txFilters.dateTo ? 1 : 0)
       + (txFilters.taxOnly ? 1 : 0);
 
     root.innerHTML = `
       <div class="filter-bar">
-        <input id="flt-search" class="search-box" type="search" placeholder="Search merchant, notes, tags, or category..." value="${esc(txFilters.search)}" />
+        <input id="flt-search" class="search-box" type="search" placeholder="Search merchant, narration, notes, ref, tags, or category..." value="${esc(txFilters.search)}" />
         <details class="mobile-collapse-group filter-collapse" ${isMobView ? "" : "open"}>
           <summary class="mobile-collapse-summary">Filters, Sort &amp; Tools${activeFilterCount ? ` (${activeFilterCount} active)` : ""}</summary>
           <div class="filter-controls-grid">
@@ -2568,6 +2901,10 @@
             <select id="flt-acc">
               <option value="all">All Accounts</option>
               ${(state.accounts || []).map((a) => `<option value="${a.id}" ${txFilters.account === a.id ? "selected" : ""}>${esc(formatAccountLabel(a))}</option>`).join("")}
+            </select>
+            <select id="flt-ledger">
+              <option value="all">All Ledgers</option>
+              ${(state.ledgers || []).map((l) => `<option value="${l.id}" ${txFilters.ledger === l.id ? "selected" : ""}>${l.type === "drawings" ? "💸" : "👤"} ${esc(l.name)}</option>`).join("")}
             </select>
             <select id="flt-sort">
               <option value="date_desc" ${txFilters.sort === "date_desc" ? "selected" : ""}>Newest First</option>
@@ -2588,10 +2925,11 @@
         <div class="text-sm muted">
           Showing <strong>${filtered.length}</strong> entries &bull;
           Inflow: <strong class="amount-income money-val">${fmtMoney(totalIn)}</strong> &bull;
-          Outflow: <strong class="money-val">${fmtMoney(totalOut)}</strong>
+          Outflow: <strong class="money-val" style="color:var(--orange);">${fmtMoney(totalOut)}</strong>
         </div>
         <div id="bulk-bar" class="${selectedTxIds.size ? "" : "hidden"} flex-gap">
           <span class="text-sm"><strong>${selectedTxIds.size}</strong> selected</span>
+          <button class="btn btn-secondary btn-xs" id="bulk-led-btn">Set Ledger</button>
           <button class="btn btn-secondary btn-xs" id="bulk-cat-btn">Set Category</button>
           <button class="btn btn-danger btn-xs" id="bulk-del-btn">Delete Selected</button>
         </div>
@@ -2603,7 +2941,7 @@
             <thead>
               <tr>
                 <th style="width:36px;"><input type="checkbox" id="tx-select-all" ${filtered.length && selectedTxIds.size === filtered.length ? "checked" : ""}/></th>
-                <th>Merchant & Details</th>
+                <th>Merchant, Narration &amp; Ledger</th>
                 <th>Category</th>
                 <th>Account</th>
                 <th>Date</th>
@@ -2616,6 +2954,7 @@
                 const cat = getCat(t.category);
                 const acc = getAcc(t.accountId);
                 const toAcc = t.toAccountId ? getAcc(t.toAccountId) : null;
+                const led = getLedger(t.ledgerId);
                 const sign = t.type === "income" ? "+" : t.type === "expense" ? "-" : "";
                 const cls = t.type === "income" ? "amount-income" : t.type === "transfer" ? "amount-transfer" : "amount-expense";
                 return `
@@ -2625,12 +2964,15 @@
                       <div class="tx-payee-cell">
                         <div class="cat-avatar" style="background:${cat.color}1a;">${cat.icon}</div>
                         <div>
-                          <strong>${esc(t.payee)}</strong>
+                          <div class="flex-gap" style="flex-wrap:wrap;gap:6px;">
+                            <strong>${esc(t.payee)}</strong>
+                            <button type="button" class="ledger-chip-btn" data-assign-led="${t.id}" title="Change this transaction's ledger">${led ? `${led.type === "drawings" ? "💸" : "🔒"} ${esc(led.name)} ▾` : "+ Set Ledger"}</button>
+                          </div>
                           ${t.splits && t.splits.length ? `<span class="tag-chip">Split (${t.splits.length})</span>` : ""}
                           ${t.aiReason ? `<span class="tag-chip" title="${esc(t.aiReason)}" style="background:var(--primary-soft);color:var(--primary);">✨ AI</span>` : ""}
                           ${t.taxDeductible ? `<span class="tag-chip" style="color:var(--sky);">Tax Deductible</span>` : ""}
                           ${t.receipt ? `<button class="link-btn text-xs" data-view-receipt="${t.id}">📎 Receipt</button>` : ""}
-                          <div class="text-xs muted">${esc(t.notes || t.method || "")} ${(t.tags || []).map((tg) => "#" + esc(tg)).join(" ")}</div>
+                          <div class="text-xs muted">${esc(t.rawNarration || t.notes || t.method || "")} ${(t.tags || []).map((tg) => "#" + esc(tg)).join(" ")}</div>
                         </div>
                       </div>
                     </td>
@@ -2662,6 +3004,7 @@
     document.getElementById("flt-type").onchange = (e) => { txFilters.type = e.target.value; renderTransactionsView(root); };
     document.getElementById("flt-cat").onchange = (e) => { txFilters.category = e.target.value; renderTransactionsView(root); };
     document.getElementById("flt-acc").onchange = (e) => { txFilters.account = e.target.value; renderTransactionsView(root); };
+    document.getElementById("flt-ledger").onchange = (e) => { txFilters.ledger = e.target.value; renderTransactionsView(root); };
     document.getElementById("flt-from").onchange = (e) => { txFilters.dateFrom = e.target.value; renderTransactionsView(root); };
     document.getElementById("flt-to").onchange = (e) => { txFilters.dateTo = e.target.value; renderTransactionsView(root); };
     document.getElementById("flt-sort").onchange = (e) => { txFilters.sort = e.target.value; renderTransactionsView(root); };
@@ -2709,6 +3052,11 @@
 
     const bulkCat = document.getElementById("bulk-cat-btn");
     if (bulkCat) bulkCat.onclick = () => openBulkCategoryModal();
+    const bulkLed = document.getElementById("bulk-led-btn");
+    if (bulkLed) bulkLed.onclick = () => openBulkLedgerModal();
+    root.querySelectorAll("[data-assign-led]").forEach((el) => {
+      el.onclick = (e) => { e.stopPropagation(); openAssignLedgerModal(el.dataset.assignLed); };
+    });
 
     bindTxRowActions(root);
   }
@@ -2731,160 +3079,6 @@
         e.stopPropagation();
         const tx = state.transactions.find((t) => t.id === el.dataset.viewReceipt);
         if (tx && tx.receipt) openReceiptViewer(tx.receipt);
-      };
-    });
-  }
-
-  /* ---------- Budgets View ---------- */
-  function renderBudgetsView(root) {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-    const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const prevEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
-
-    const curMap = getCategorySpendingMap(getTransactionsInRange(start, end));
-    const prevMap = getCategorySpendingMap(getTransactionsInRange(prevStart, prevEnd));
-    const totalSpent = Object.values(curMap).reduce((s, v) => s + v, 0);
-    const cap = Number(state.settings.monthlyOverallCap) || 0;
-    const daysInMonth = end.getDate();
-    const dayOfMonth = now.getDate();
-    const projected = Math.round((totalSpent / Math.max(1, dayOfMonth)) * daysInMonth);
-    const capPct = cap > 0 ? Math.min(100, Math.round((totalSpent / cap) * 100)) : 0;
-
-    root.innerHTML = `
-      <div class="card mb-4">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">Monthly Overall Spending Cap</h3>
-            <p class="card-subtitle">Day ${dayOfMonth} of ${daysInMonth} &bull; Projected Month-End: <strong class="money-val">${fmtMoney(projected)}</strong></p>
-          </div>
-          <div class="flex-gap">
-            <button class="btn btn-secondary btn-sm" id="edit-overall-cap-btn">${cap > 0 ? "Edit Monthly Cap" : "Set Monthly Cap"}</button>
-            <button class="btn btn-primary btn-sm" id="add-budget-btn">+ New Category Budget</button>
-          </div>
-        </div>
-        <div class="flex-between mb-2">
-          <strong class="text-lg money-val">${fmtMoney(totalSpent)} spent</strong>
-          <span class="muted money-val">${cap > 0 ? `Limit: ${fmtMoney(cap)} (${capPct}%)` : "No monthly cap set"}</span>
-        </div>
-        <div class="progress-track" style="height:12px;"><div class="progress-fill" style="width:${capPct}%;background:${capPct >= 100 ? "var(--rose)" : capPct >= 80 ? "var(--amber)" : "var(--primary)"};"></div></div>
-      </div>
-
-      ${(state.budgets || []).length ? `<div class="grid-3">
-        ${(state.budgets || []).map((b) => {
-          const cat = getCat(b.category);
-          const spent = curMap[b.category] || 0;
-          const prevSpent = prevMap[b.category] || 0;
-          const rolloverBonus = b.rollover ? Math.max(0, b.limit - prevSpent) : 0;
-          const effLimit = b.limit + rolloverBonus;
-          const pct = Math.min(100, Math.round((spent / Math.max(1, effLimit)) * 100));
-          const rem = effLimit - spent;
-          const color = pct >= 100 ? "var(--rose)" : pct >= 78 ? "var(--amber)" : "var(--emerald)";
-          return `
-            <div class="card">
-              <div class="flex-between mb-2">
-                <div class="flex-gap"><span style="font-size:20px;">${cat.icon}</span><div><strong>${esc(cat.name)}</strong>${b.rollover ? `<div class="text-xs muted">Rollover +${fmtMoney(rolloverBonus)}</div>` : ""}</div></div>
-                <button class="btn btn-ghost btn-xs" data-del-budget="${b.id}" style="color:var(--rose);">Remove</button>
-              </div>
-              <div class="flex-between text-sm mb-2">
-                <span class="money-val"><strong>${fmtMoney(spent)}</strong> / ${fmtMoney(effLimit)}</span>
-                <span class="delta-pill ${rem >= 0 ? "delta-up" : "delta-down"} money-val">${rem >= 0 ? fmtMoney(rem) + " left" : fmtMoney(Math.abs(rem)) + " over"}</span>
-              </div>
-              <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${color};"></div></div>
-            </div>`;
-        }).join("")}
-      </div>` : `<div class="card muted text-sm" style="text-align:center;padding:36px;">No category budgets configured yet. Click <strong>+ New Category Budget</strong> to add your own limits.</div>`}
-    `;
-
-    document.getElementById("edit-overall-cap-btn").onclick = () => {
-      openSubModal("Set Monthly Spending Cap", `
-        <form id="cap-form" class="field">
-          <label>Monthly Total Spending Target (${state.settings.currency}) — set 0 to clear</label>
-          <input id="cap-input" type="number" min="0" step="100" value="${cap > 0 ? cap : ""}" placeholder="Enter monthly limit" required />
-          <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Save Cap</button></div>
-        </form>`);
-      document.getElementById("cap-form").onsubmit = (e) => {
-        e.preventDefault();
-        state.settings.monthlyOverallCap = Math.max(0, Number(document.getElementById("cap-input").value) || 0);
-        saveState(); closeModal("sub-modal"); renderBudgetsView(root); toast("Monthly cap updated.");
-      };
-    };
-
-    document.getElementById("add-budget-btn").onclick = () => openBudgetModal();
-    root.querySelectorAll("[data-del-budget]").forEach((btn) => {
-      btn.onclick = () => {
-        state.budgets = state.budgets.filter((b) => b.id !== btn.dataset.delBudget);
-        saveState(); renderBudgetsView(root); toast("Budget removed.");
-      };
-    });
-  }
-
-  /* ---------- Recurring & Subscriptions View ---------- */
-  function renderRecurringView(root) {
-    const active = (state.recurring || []).filter((r) => r.active);
-    const freqMult = { daily: 365, weekly: 52, biweekly: 26, monthly: 12, quarterly: 4, yearly: 1 };
-    const annualBurn = active.filter((r) => r.type !== "income").reduce((s, r) => s + convertToBase(r.amount, r.currency) * (freqMult[r.frequency] || 12), 0);
-    const soon = todayISO(5);
-    const dueList = active.filter((r) => r.nextDue <= soon);
-
-    root.innerHTML = `
-      <div class="kpi-grid kpi-grid-3">
-        <div class="kpi-card"><span class="kpi-label">Annual Subscription & Bill Burn</span><div class="kpi-val money-val">${fmtMoney(annualBurn)}</div><span class="kpi-foot">~<span class="money-val">${fmtMoney(annualBurn / 12)}</span> / month</span></div>
-        <div class="kpi-card"><span class="kpi-label">Active Recurring Rules</span><div class="kpi-val">${active.length}</div><span class="kpi-foot">${active.filter((r) => r.autoPost).length} set to auto-post</span></div>
-        <div class="kpi-card"><span class="kpi-label">Due Within 5 Days</span><div class="kpi-val" style="color:${dueList.length ? "var(--amber)" : "var(--emerald)"};">${dueList.length}</div><span class="kpi-foot">Actionable upcoming bills</span></div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div><h3 class="card-title">Scheduled Bills & Subscriptions</h3><p class="card-subtitle">Record due payments in 1 click or let Auto-Post handle them</p></div>
-          <button class="btn btn-primary btn-sm" id="add-rec-btn">+ Add Recurring Bill</button>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Name</th><th>Frequency</th><th>Next Due</th><th>Auto-Post</th><th class="text-right">Amount</th><th class="text-right">Actions</th></tr></thead>
-            <tbody>
-              ${(state.recurring || []).length ? (state.recurring || []).map((r) => {
-                const cat = getCat(r.category);
-                const isDue = r.active && r.nextDue <= todayISO(3);
-                return `
-                  <tr>
-                    <td><div class="tx-payee-cell"><div class="cat-avatar" style="background:${cat.color}1a;">${cat.icon}</div><div><strong>${esc(r.payee)}</strong><div class="text-xs muted">${esc(getAcc(r.accountId).name)}</div></div></div></td>
-                    <td><span class="tag-chip">${esc(r.frequency)}</span></td>
-                    <td><span class="${isDue ? "delta-pill delta-down" : "text-sm"}">${fmtShortDate(r.nextDue)}</span></td>
-                    <td>${r.autoPost ? "Enabled" : "Manual"}</td>
-                    <td class="text-right money-val"><strong>${fmtMoney(convertToBase(r.amount, r.currency))}</strong></td>
-                    <td class="text-right">
-                      <button class="btn btn-secondary btn-xs" data-pay-rec="${r.id}">Record Now</button>
-                      <button class="btn btn-ghost btn-xs" style="color:var(--rose);" data-del-rec="${r.id}">Del</button>
-                    </td>
-                  </tr>`;
-              }).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:34px;">No recurring bills or subscriptions added yet.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </div>`;
-
-    document.getElementById("add-rec-btn").onclick = () => openRecurringModal();
-    root.querySelectorAll("[data-pay-rec]").forEach((btn) => {
-      btn.onclick = () => {
-        const r = state.recurring.find((x) => x.id === btn.dataset.payRec);
-        if (!r) return;
-        state.transactions.unshift({
-          id: uid("tx"), type: r.type || "expense", amount: r.amount, currency: r.currency || state.settings.currency,
-          baseAmount: convertToBase(r.amount, r.currency), date: dateTimeLocalNow(0),
-          payee: r.payee, category: r.category, accountId: r.accountId, method: "Auto-Debit",
-          tags: ["recurring"], notes: "Recorded from Subscriptions & Bills", taxDeductible: false, reconciled: true
-        });
-        r.nextDue = advanceDueDate(r.nextDue, r.frequency);
-        saveState(); toast(`Recorded ${r.payee} and advanced next due date.`);
-        renderRecurringView(root); updateSidebarMeta();
-      };
-    });
-    root.querySelectorAll("[data-del-rec]").forEach((btn) => {
-      btn.onclick = () => {
-        state.recurring = state.recurring.filter((x) => x.id !== btn.dataset.delRec);
-        saveState(); renderRecurringView(root); updateSidebarMeta();
       };
     });
   }
@@ -2988,110 +3182,6 @@
         if ((state.accounts || []).length <= 1) return toast("Keep at least one account.");
         state.accounts = state.accounts.filter((x) => x.id !== b.dataset.delAcc);
         saveState(); renderAccountsView(root); updateSidebarMeta(); toast("Account deleted.");
-      };
-    });
-  }
-
-  /* ---------- Goals & Split IOUs View ---------- */
-  function renderGoalsView(root) {
-    const owedToMe = (state.ious || []).filter((i) => !i.settled && i.direction === "owed_to_me").reduce((s, i) => s + Number(i.amount), 0);
-    const iOwe = (state.ious || []).filter((i) => !i.settled && i.direction === "i_owe").reduce((s, i) => s + Number(i.amount), 0);
-
-    root.innerHTML = `
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header">
-            <div><h3 class="card-title">Savings Goals</h3><p class="card-subtitle">Track milestones and contribute anytime</p></div>
-            <button class="btn btn-primary btn-sm" id="add-goal-btn">+ New Goal</button>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:14px;">
-            ${(state.goals || []).length ? (state.goals || []).map((g) => {
-              const pct = Math.min(100, Math.round((g.saved / Math.max(1, g.target)) * 100));
-              return `
-                <div style="padding:14px;border:1px solid var(--border);border-radius:12px;">
-                  <div class="flex-between mb-2">
-                    <div><strong>${esc(g.name)}</strong><div class="text-xs muted">Target by ${fmtShortDate(g.deadline)}</div></div>
-                    <div class="flex-gap">
-                      <button class="btn btn-secondary btn-xs" data-contrib-goal="${g.id}">+ Contribute</button>
-                      <button class="btn btn-ghost btn-xs" style="color:var(--rose);" data-del-goal="${g.id}">Del</button>
-                    </div>
-                  </div>
-                  <div class="flex-between text-sm mb-2">
-                    <span class="money-val"><strong>${fmtMoney(g.saved)}</strong> / ${fmtMoney(g.target)}</span>
-                    <span class="badge" style="background:${g.color}1c;color:${g.color};">${pct}%</span>
-                  </div>
-                  <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${g.color};"></div></div>
-                </div>`;
-            }).join("") : `<p class="muted text-sm" style="padding:20px 0;text-align:center;">No savings goals yet. Click <strong>+ New Goal</strong> to add your target.</p>`}
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">Split Bills & IOUs</h3>
-              <p class="card-subtitle">Owed to you: <strong class="amount-income money-val">${fmtMoney(owedToMe)}</strong> &bull; You owe: <strong style="color:var(--rose);" class="money-val">${fmtMoney(iOwe)}</strong></p>
-            </div>
-            <button class="btn btn-primary btn-sm" id="add-iou-btn">+ Add Split IOU</button>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:10px;">
-            ${(state.ious || []).length ? (state.ious || []).map((iou) => `
-              <div style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;opacity:${iou.settled ? 0.55 : 1};" class="flex-between">
-                <div>
-                  <strong>${esc(iou.person)}</strong>
-                  <span class="delta-pill ${iou.settled ? "delta-neutral" : iou.direction === "owed_to_me" ? "delta-up" : "delta-down"}">
-                    ${iou.settled ? "Settled" : iou.direction === "owed_to_me" ? "Owes you" : "You owe"}
-                  </span>
-                  <div class="text-xs muted mt-2">${esc(iou.description)} &bull; ${fmtShortDate(iou.date)}</div>
-                </div>
-                <div class="text-right">
-                  <div class="money-val" style="font-weight:700;">${fmtMoney(iou.amount)}</div>
-                  ${!iou.settled ? `<button class="btn btn-secondary btn-xs mt-2" data-settle-iou="${iou.id}">Settle Up</button>` : ""}
-                </div>
-              </div>`).join("") : `<p class="muted text-sm" style="padding:20px 0;text-align:center;">No split bills or IOUs recorded yet.</p>`}
-          </div>
-        </div>
-      </div>`;
-
-    document.getElementById("add-goal-btn").onclick = () => openGoalModal();
-    document.getElementById("add-iou-btn").onclick = () => openIouModal();
-
-    root.querySelectorAll("[data-contrib-goal]").forEach((b) => {
-      b.onclick = () => {
-        const g = state.goals.find((x) => x.id === b.dataset.contribGoal);
-        openSubModal(`Contribute to ${g.name}`, `
-          <form id="contrib-form" class="field">
-            <label>Amount (${state.settings.currency})</label>
-            <input id="contrib-amt" type="number" min="1" step="any" placeholder="Enter amount" required />
-            <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Add Contribution</button></div>
-          </form>`);
-        document.getElementById("contrib-form").onsubmit = (e) => {
-          e.preventDefault();
-          g.saved += Number(document.getElementById("contrib-amt").value) || 0;
-          saveState(); closeModal("sub-modal"); renderGoalsView(root); toast("Goal progress updated!");
-        };
-      };
-    });
-
-    root.querySelectorAll("[data-del-goal]").forEach((b) => {
-      b.onclick = () => { state.goals = state.goals.filter((g) => g.id !== b.dataset.delGoal); saveState(); renderGoalsView(root); };
-    });
-
-    root.querySelectorAll("[data-settle-iou]").forEach((b) => {
-      b.onclick = () => {
-        const iou = state.ious.find((x) => x.id === b.dataset.settleIou);
-        if (!iou) return;
-        iou.settled = true;
-        state.transactions.unshift({
-          id: uid("tx"),
-          type: iou.direction === "owed_to_me" ? "income" : "expense",
-          amount: iou.amount, currency: state.settings.currency, baseAmount: iou.amount,
-          date: dateTimeLocalNow(0), payee: `Settlement: ${iou.person}`,
-          category: iou.direction === "owed_to_me" ? "refund" : "other_exp",
-          accountId: state.accounts[0]?.id || "acc_bank", method: "UPI",
-          tags: ["split-settlement"], notes: iou.description, taxDeductible: false, reconciled: true
-        });
-        saveState(); renderGoalsView(root); updateSidebarMeta(); toast(`Settled balance with ${iou.person}.`);
       };
     });
   }
@@ -4336,52 +4426,30 @@
     };
   }
 
-  function openBudgetModal() {
-    openSubModal("New Category Budget", `
-      <form id="new-budget-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="field"><label>Category</label><select id="nb-cat">${(state.categories || []).filter((c) => c.type === "expense").map((c) => `<option value="${c.id}">${c.icon} ${esc(c.name)}</option>`).join("")}</select></div>
-        <div class="field"><label>Monthly Limit (${state.settings.currency})</label><input id="nb-lim" type="number" min="1" step="100" required /></div>
-        <label class="checkbox-label"><input type="checkbox" id="nb-roll"/> Rollover unused balance to next month</label>
-        <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Save Budget</button></div>
+  function openBulkLedgerModal() {
+    const ledOpts = (state.ledgers || []).map((l) => `<option value="${l.id}">${l.type === "drawings" ? "💸" : "🔒"} ${esc(l.name)}</option>`).join("");
+    openSubModal("Bulk Set Separate Ledger", `
+      <form id="bulk-led-form" class="field">
+        <label>Assign Ledger to ${selectedTxIds.size} Selected Transactions</label>
+        <select id="bulk-led-val">
+          <option value="">— Bank General (Unassigned) —</option>
+          ${ledOpts}
+        </select>
+        <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Apply Ledger</button></div>
       </form>`);
-    document.getElementById("new-budget-form").onsubmit = (e) => {
+    document.getElementById("bulk-led-form").onsubmit = (e) => {
       e.preventDefault();
-      const category = document.getElementById("nb-cat").value;
-      const limit = Number(document.getElementById("nb-lim").value) || 0;
-      const rollover = document.getElementById("nb-roll").checked;
-      const existing = state.budgets.find((b) => b.category === category);
-      if (existing) { existing.limit = limit; existing.rollover = rollover; }
-      else state.budgets.push({ id: uid("b"), category, limit, rollover });
-      saveState(); closeModal("sub-modal"); switchView("budgets"); toast("Budget saved.");
-    };
-  }
-
-  function openRecurringModal() {
-    openSubModal("Add Recurring Bill / Subscription", `
-      <form id="rec-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="field"><label>Payee / Subscription Name</label><input id="rf-payee" required placeholder="e.g. Netflix, Rent, SIP" /></div>
-        <div class="form-grid-2">
-          <div class="field"><label>Amount</label><input id="rf-amt" type="number" step="0.01" min="1" required /></div>
-          <div class="field"><label>Frequency</label><select id="rf-freq"><option value="monthly">Monthly</option><option value="weekly">Weekly</option><option value="biweekly">Bi-Weekly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field"><label>Category</label><select id="rf-cat">${(state.categories || []).filter((c) => c.id !== "transfer").map((c) => `<option value="${c.id}">${c.icon} ${esc(c.name)}</option>`).join("")}</select></div>
-          <div class="field"><label>Account</label><select id="rf-acc">${(state.accounts || []).map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select></div>
-        </div>
-        <div class="field"><label>Next Due Date</label><input id="rf-due" type="date" value="${todayISO(1)}" required /></div>
-        <label class="checkbox-label"><input type="checkbox" id="rf-auto"/> Auto-post automatically on due date</label>
-        <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Create Schedule</button></div>
-      </form>`);
-    document.getElementById("rec-form").onsubmit = (e) => {
-      e.preventDefault();
-      state.recurring.push({
-        id: uid("r"), payee: document.getElementById("rf-payee").value.trim(), type: "expense",
-        amount: Number(document.getElementById("rf-amt").value), currency: state.settings.currency,
-        frequency: document.getElementById("rf-freq").value, category: document.getElementById("rf-cat").value,
-        accountId: document.getElementById("rf-acc").value, nextDue: document.getElementById("rf-due").value,
-        autoPost: document.getElementById("rf-auto").checked, active: true
+      const lid = document.getElementById("bulk-led-val").value;
+      const chosen = lid ? getLedger(lid) : null;
+      const keepSep = !!(chosen && chosen.type !== "drawings");
+      state.transactions.forEach((t) => {
+        if (selectedTxIds.has(t.id)) {
+          t.ledgerId = lid || undefined;
+          t.keepSeparateLedger = keepSep;
+          t.manualLedgerLock = true;
+        }
       });
-      saveState(); closeModal("sub-modal"); switchView("recurring"); toast("Recurring schedule added.");
+      selectedTxIds.clear(); saveState(); closeModal("sub-modal"); switchView("transactions"); toast("Bulk ledger updated.");
     };
   }
 
@@ -4484,50 +4552,6 @@
         saveState();
       }
       closeModal("sub-modal"); switchView("accounts"); toast("Account reconciled.");
-    };
-  }
-
-  function openGoalModal() {
-    openSubModal("New Savings Goal", `
-      <form id="goal-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="field"><label>Goal Name</label><input id="gf-name" required placeholder="e.g. Home Down Payment" /></div>
-        <div class="form-grid-2">
-          <div class="field"><label>Target Amount</label><input id="gf-target" type="number" min="1" step="any" required /></div>
-          <div class="field"><label>Already Saved</label><input id="gf-saved" type="number" min="0" step="any" value="0" /></div>
-        </div>
-        <div class="field"><label>Target Date</label><input id="gf-date" type="date" value="${todayISO(180)}" required /></div>
-        <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Save Goal</button></div>
-      </form>`);
-    document.getElementById("goal-form").onsubmit = (e) => {
-      e.preventDefault();
-      state.goals.push({
-        id: uid("g"), name: document.getElementById("gf-name").value.trim(),
-        target: Number(document.getElementById("gf-target").value), saved: Number(document.getElementById("gf-saved").value) || 0,
-        deadline: document.getElementById("gf-date").value, color: "#10b981"
-      });
-      saveState(); closeModal("sub-modal"); switchView("goals"); toast("Savings goal created.");
-    };
-  }
-
-  function openIouModal() {
-    openSubModal("Add Split Bill / IOU", `
-      <form id="iou-form" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="field"><label>Person Name</label><input id="if-person" required placeholder="e.g. Alex" /></div>
-        <div class="form-grid-2">
-          <div class="field"><label>Direction</label><select id="if-dir"><option value="owed_to_me">They owe me</option><option value="i_owe">I owe them</option></select></div>
-          <div class="field"><label>Share Amount</label><input id="if-amt" type="number" step="0.01" min="1" required /></div>
-        </div>
-        <div class="field"><label>Description</label><input id="if-desc" required placeholder="e.g. Dinner split" /></div>
-        <div class="modal-footer"><button type="button" class="btn btn-ghost" data-close="sub-modal">Cancel</button><button type="submit" class="btn btn-primary">Add IOU</button></div>
-      </form>`);
-    document.getElementById("iou-form").onsubmit = (e) => {
-      e.preventDefault();
-      state.ious.unshift({
-        id: uid("iou"), person: document.getElementById("if-person").value.trim(),
-        direction: document.getElementById("if-dir").value, amount: Number(document.getElementById("if-amt").value),
-        description: document.getElementById("if-desc").value.trim(), date: todayISO(0), settled: false
-      });
-      saveState(); closeModal("sub-modal"); switchView("goals"); toast("Split IOU added.");
     };
   }
 
@@ -4732,9 +4756,9 @@
       return `
         <g>
           ${isActive ? `<rect x="${padL + groupW * idx + 4}" y="${padT}" width="${groupW - 8}" height="${chartH}" rx="6" fill="var(--primary-soft)" opacity="0.55"/>` : ""}
-          <rect x="${cx - barW - 2}" y="${padT + chartH - incH}" width="${barW}" height="${Math.max(2, incH)}" rx="4" fill="#10b981" opacity="0.9"/>
+          <rect x="${cx - barW - 2}" y="${padT + chartH - incH}" width="${barW}" height="${Math.max(2, incH)}" rx="4" fill="#16a34a" opacity="0.92"/>
           <rect x="${cx + 2}" y="${padT + chartH - varH}" width="${barW}" height="${Math.max(0, varH)}" rx="2" fill="#f59e0b" opacity="0.92"/>
-          <rect x="${cx + 2}" y="${padT + chartH - varH - fixH}" width="${barW}" height="${Math.max(0, fixH)}" rx="4" fill="#4f46e5" opacity="0.95"/>
+          <rect x="${cx + 2}" y="${padT + chartH - varH - fixH}" width="${barW}" height="${Math.max(0, fixH)}" rx="4" fill="#ea580c" opacity="0.95"/>
           <text x="${cx}" y="${H - 10}" text-anchor="middle" fill="${isActive ? "var(--primary)" : "var(--text-muted)"}" font-size="11.5" font-weight="${isActive ? "700" : "600"}">${m.label}</text>
           <rect x="${padL + groupW * idx}" y="${padT}" width="${groupW}" height="${chartH}" fill="transparent" class="mt-hover-zone"
             data-label="${esc(m.label)}" data-inc="${m.income}" data-fix="${m.fixed}" data-var="${m.variable}" data-petty="${m.petty}" data-big="${m.big}" data-tot="${m.totalExp}" />
@@ -4747,8 +4771,8 @@
         <div class="chart-tooltip hidden" id="${containerId}-tip"></div>
       </div>
       <div class="flex-gap mt-2 text-xs muted" style="justify-content:center;flex-wrap:wrap;gap:14px;">
-        <span><span class="legend-swatch" style="display:inline-block;background:#10b981;vertical-align:middle;"></span> Income</span>
-        <span><span class="legend-swatch" style="display:inline-block;background:#4f46e5;vertical-align:middle;"></span> Fixed Cost</span>
+        <span><span class="legend-swatch" style="display:inline-block;background:#16a34a;vertical-align:middle;"></span> Income</span>
+        <span><span class="legend-swatch" style="display:inline-block;background:#ea580c;vertical-align:middle;"></span> Fixed Cost</span>
         <span><span class="legend-swatch" style="display:inline-block;background:#f59e0b;vertical-align:middle;"></span> Variable Cost</span>
       </div>`;
 
@@ -5713,8 +5737,8 @@
       }
     }
 
-    // Check if narration matches an existing party ledger (e.g. IMPS/NEFT matching a UPI person ledger)
-    const matchedLed = findBestMatchingLedger(tx, rawNarration);
+    // Check if narration matches an existing party ledger (e.g. IMPS/NEFT matching a UPI person ledger or user alias)
+    const matchedLed = !tx.manualLedgerLock ? findBestMatchingLedger(tx, rawNarration) : null;
     if (matchedLed) {
       tx.ledgerId = matchedLed.id;
       if (matchedLed.protectedFromDrawings || matchedLed.isUserCreated) tx.keepSeparateLedger = true;
@@ -5961,12 +5985,15 @@
       narration: String(t.notes || "").slice(0, 140)
     }));
 
+    const sepLedgers = buildSeparateLedgersAiContext();
     const sysPrompt =
       "You are LedgerFlow's financial transaction intelligence classifier. " +
       "Analyze each bank transaction narration and output a JSON array matching the input idx values.\n" +
       "Valid category IDs: " + catList + "\n" +
+      (sepLedgers.length ? "USER SEPARATE LEDGERS (highest priority when narration/alias/notes/payee matches): " + JSON.stringify(sepLedgers) + "\n" : "") +
       "Rules:\n" +
-      "- For each item return: {\"idx\": number, \"category\": string, \"costNature\": \"fixed\"|\"variable\", \"isSpecial\": boolean, \"cleanPayee\": string, \"ledgerType\": \"drawings\"|\"person\"|\"none\", \"personName\": string, \"reason\": string}.\n" +
+      "- For each item return: {\"idx\": number, \"category\": string, \"costNature\": \"fixed\"|\"variable\", \"isSpecial\": boolean, \"cleanPayee\": string, \"ledgerId\": string, \"ledgerType\": \"drawings\"|\"person\"|\"none\", \"personName\": string, \"reason\": string}.\n" +
+      "- If the transaction belongs to one of USER SEPARATE LEDGERS (matching name, aliases, UPI/account number, or notes), set \"ledgerId\" to that ledger's exact id!\n" +
       "- costNature=\"fixed\" for rent, EMIs, loans, SIPs, utilities, internet, insurance, subscriptions; \"variable\" for groceries, dining, shopping, fuel, one-offs, personal transfers.\n" +
       "- ledgerType=\"drawings\" for ATM cash withdrawals, self transfers, or personal drawings; \"person\" (with clean personName) for named individuals/parties/clients; \"none\" for regular shops/bills.\n" +
       "- isSpecial=true only for rare/one-off/large discretionary spikes (medical emergency, travel booking, appliance/electronics, wedding, repair), given bigExpenseMin=" + (state.settings.bigExpenseMin || 2500) + ".\n" +
@@ -6293,18 +6320,28 @@
         try {
           const raw = await callAndroidAsync("downloadAndInstallApkAsync", [targetUrl, ghToken], 120000);
           const res = JSON.parse(raw || "{}");
-          if (res && res.ok) {
-            showFullUpdateOverlay({
-              title: `Update v${latestUpdateInfo.version} Downloaded`,
-              sub: "Confirm Android's install prompt, then tap below if needed to reopen or check update.",
-              percent: 100,
-              readyToRestart: true,
-              onRestart: () => { hideFullUpdateOverlay(); window.location.reload(); }
-            });
-          } else {
-            hideFullUpdateOverlay();
-            toast(res?.error || "Could not launch APK installer.");
-          }
+        if (res && res.ok) {
+          showFullUpdateOverlay({
+            title: `Installing LedgerFlow v${latestUpdateInfo.version}...`,
+            sub: "Confirm Android's install prompt when it appears. (A copy was also saved in Downloads/LedgerFlow/LedgerFlow-latest.apk)",
+            percent: 100,
+            readyToRestart: true,
+            onRestart: () => { hideFullUpdateOverlay(); window.location.reload(); }
+          });
+        } else if (res && res.needsPermission) {
+          showFullUpdateOverlay({
+            title: "Permission Needed to Update App",
+            sub: "Enable 'Allow from this source / Install unknown apps' for LedgerFlow in Android Settings, then tap Retry below.",
+            percent: 10,
+            readyToRestart: true,
+            onRestart: () => { hideFullUpdateOverlay(); triggerAppUpdateInstall(); }
+          });
+          const rBtn = document.getElementById("full-update-restart-btn");
+          if (rBtn) rBtn.textContent = "Retry Update Now";
+        } else {
+          hideFullUpdateOverlay();
+          toast(res?.error || "Could not launch APK installer.");
+        }
         } catch (e) {
           hideFullUpdateOverlay();
           toast("APK update failed: " + (e?.message || e));
@@ -6423,11 +6460,17 @@
         if (r.cleanPayee && String(r.cleanPayee).trim().length >= 2) {
           tx.payee = String(r.cleanPayee).trim().slice(0, 60);
         }
-        if (r.ledgerType === "drawings") {
-          tx.ledgerId = "led_drawings";
-        } else if (r.ledgerType === "person" && r.personName && String(r.personName).trim().length >= 2) {
-          const led = findOrCreateLedger(String(r.personName).trim(), "person");
-          if (led) tx.ledgerId = led.id;
+        if (!tx.manualLedgerLock) {
+          if (r.ledgerId && getLedger(r.ledgerId)) {
+            const matchedL = getLedger(r.ledgerId);
+            tx.ledgerId = matchedL.id;
+            if (matchedL.type !== "drawings") tx.keepSeparateLedger = true;
+          } else if (r.ledgerType === "drawings") {
+            tx.ledgerId = "led_drawings";
+          } else if (r.ledgerType === "person" && r.personName && String(r.personName).trim().length >= 2) {
+            const led = findOrCreateLedger(String(r.personName).trim(), "person");
+            if (led) tx.ledgerId = led.id;
+          }
         }
         tx.aiConfidence = 0.95;
         tx.aiReason = `${cfg.provider.toUpperCase()}: ${String(r.reason || "Classified by AI").slice(0, 80)}`;
@@ -6816,12 +6859,15 @@
         category: e.category,
         raw: String(e.rawNarration || e.notes || "").slice(0, 140)
       }));
+      const sepLedgers = buildSeparateLedgersAiContext();
       const auditPrompt =
         "You are LedgerFlow's pre-import PDF Bank Statement Auditor. Analyze extracted rows BEFORE they are pushed to the user's ledger.\n" +
         `Valid category ids: ${catIds}\n` +
-        "Return ONLY valid JSON: {\"summary\":\"short 1-line check result\",\"warnings\":[\"optional array of detected anomalies or balance/debit-credit issues\"],\"fixes\":[{\"seq\":1,\"type\":\"expense|income\",\"payee\":\"Cleaned Name\",\"category\":\"valid_cat_id\",\"costNature\":\"fixed|variable\",\"note\":\"reason\"}]}\n" +
+        (sepLedgers.length ? `USER SEPARATE LEDGERS (match narrations/aliases/notes/payees to these exact ledger ids): ${JSON.stringify(sepLedgers)}\n` : "") +
+        "Return ONLY valid JSON: {\"summary\":\"short 1-line check result\",\"warnings\":[\"optional array of detected anomalies or balance/debit-credit issues\"],\"fixes\":[{\"seq\":1,\"type\":\"expense|income\",\"payee\":\"Cleaned Name\",\"category\":\"valid_cat_id\",\"costNature\":\"fixed|variable\",\"ledgerId\":\"optional matching separate ledger id\",\"note\":\"reason\"}]}\n" +
         "- Check if any debit/credit direction looks flipped vs narration (UPI/DR = expense, UPI/CR or REV = income) or if payee names can be cleaner or categorized better.\n" +
-        "- Only include entries in fixes[] that actually need cleaner payee/category/type correction.\n" +
+        "- If a row matches one of USER SEPARATE LEDGERS (by name, alias, UPI ID, account number, or notes), set \"ledgerId\" to that ledger's exact id!\n" +
+        "- Only include entries in fixes[] that actually need cleaner payee/category/type/ledgerId correction.\n" +
         (aiCfg.customPrompt ? `User rules: ${aiCfg.customPrompt}\n` : "");
 
       updatePdfProgress({ sub: "Waiting for Gemini AI statement audit response...", percent: 55 });
@@ -6834,6 +6880,7 @@
               bank: csvParsedState.meta?.bank || "",
               period: csvParsedState.meta?.period || "",
               summaries: csvParsedState.meta?.summaries || [],
+              separateLedgers: sepLedgers,
               entries: compactRows
             })
           }]
@@ -6860,6 +6907,7 @@
           if (f.payee && String(f.payee).trim()) patch.payee = String(f.payee).trim().slice(0, 60);
           if (f.category && validCatSet.has(f.category)) patch.category = f.category;
           if (f.costNature === "fixed" || f.costNature === "variable") patch.costNature = f.costNature;
+          if (f.ledgerId && getLedger(f.ledgerId)) patch.ledgerId = f.ledgerId;
           if (Object.keys(patch).length) {
             overrides.set(seqNum, patch);
             fixCount++;
@@ -7328,6 +7376,10 @@
         if (p.payee) e.payee = p.payee;
         if (p.category) e.category = p.category;
         if (p.costNature) e.costNature = p.costNature;
+        if (p.ledgerId && getLedger(p.ledgerId)) {
+          e.ledgerId = p.ledgerId;
+          e.keepSeparateLedger = getLedger(p.ledgerId)?.type !== "drawings";
+        }
       }
       const d10 = String(e.date || "").slice(0, 10);
       const slot = perDateCounter.get(d10) || 0;
@@ -8878,13 +8930,13 @@
       { label: "Toggle Privacy Blur Mode", hint: "Shortcut: P", fn: () => togglePrivacyMode() },
       { label: "Import Bank Excel / CSV Statement", hint: "Importer", fn: () => openStatementModal() },
       { label: "Go to Overview Dashboard", hint: "View", fn: () => switchView("overview") },
-      { label: "Go to Bank & Party Ledgers (Dr/Cr)", hint: "View", fn: () => switchView("ledgers") },
+      { label: "Go to Master Bank & Party Ledgers (Dr/Cr)", hint: "View", fn: () => { ledgerSubView = "bank"; switchView("ledgers"); } },
+      { label: "Go to Summary of All Bank Ledgers", hint: "View", fn: () => { ledgerSubView = "banks_summary"; switchView("ledgers"); } },
+      { label: "Go to All Party Ledgers Directory", hint: "View", fn: () => { ledgerSubView = "directory"; switchView("ledgers"); } },
+      { label: "Create New Separate Ledger", hint: "Action", fn: () => openLedgerModal() },
       { label: "Go to Monthly Intelligence (Fixed/Variable, Petty/Big, Trends)", hint: "View", fn: () => switchView("monthly") },
       { label: "Go to Transactions Ledger", hint: "View", fn: () => switchView("transactions") },
-      { label: "Go to Budgets", hint: "View", fn: () => switchView("budgets") },
-      { label: "Go to Subscriptions & Bills", hint: "View", fn: () => switchView("recurring") },
       { label: "Go to Accounts & Cards", hint: "View", fn: () => switchView("accounts") },
-      { label: "Go to Goals & Split IOUs", hint: "View", fn: () => switchView("goals") },
       { label: "Go to Analytics & Tax PDF", hint: "View", fn: () => switchView("analytics") },
       { label: "Go to Smart Automation Rules", hint: "View", fn: () => switchView("rules") },
       { label: "Open AI Intelligence & Financial Assistant", hint: "View", fn: () => switchView("ai") },
@@ -8911,7 +8963,7 @@
     document.getElementById("sun-icon").classList.toggle("hidden", theme === "light");
     document.getElementById("moon-icon").classList.toggle("hidden", theme === "dark");
     const metaTheme = document.getElementById("meta-theme-color");
-    if (metaTheme) metaTheme.setAttribute("content", theme === "dark" ? "#121824" : "#ffffff");
+    if (metaTheme) metaTheme.setAttribute("content", theme === "dark" ? "#111d15" : "#f3f7f1");
     if (window.LedgerFlowAndroid && typeof window.LedgerFlowAndroid.setStatusBarTheme === "function") {
       try { window.LedgerFlowAndroid.setStatusBarTheme(theme); } catch (_) {}
     }
@@ -9034,7 +9086,11 @@
       const currency = document.getElementById("tx-currency").value;
       const costNatureSel = document.getElementById("tx-cost-nature").value;
       const ledVal = document.getElementById("tx-ledger") ? document.getElementById("tx-ledger").value : "";
+      const prevTx = id ? state.transactions.find((t) => t.id === id) : null;
+      const chosenLed = ledVal ? getLedger(ledVal) : null;
+      const ledgerChanged = prevTx ? ((prevTx.ledgerId || "") !== (ledVal || "")) : !!ledVal;
       const txObj = {
+        ...(prevTx || {}),
         id: id || uid("tx"),
         type,
         amount,
@@ -9048,6 +9104,8 @@
         method: document.getElementById("tx-method").value,
         costNature: costNatureSel === "auto" ? undefined : costNatureSel,
         ledgerId: ledVal || undefined,
+        keepSeparateLedger: chosenLed ? (chosenLed.type !== "drawings") : false,
+        manualLedgerLock: prevTx ? (prevTx.manualLedgerLock || ledgerChanged) : !!ledVal,
         isSpecial: document.getElementById("tx-special").checked,
         tags: document.getElementById("tx-tags").value.split(",").map((s) => s.trim().replace(/^#/, "")).filter(Boolean),
         notes: document.getElementById("tx-notes").value.trim(),
@@ -9530,6 +9588,36 @@
     const needsBio = !!state.settings.biometricLock;
     const needsPin = !!state.settings.pinHash;
 
+    window.ledgerFlowAndroidInstallResult = (ok, message, isConflict) => {
+      if (ok) {
+        hideFullUpdateOverlay();
+        toast(message || "Update installed!");
+        return;
+      }
+      if (isConflict) {
+        showFullUpdateOverlay({
+          title: "Uninstall Older APK Once to Finish Update",
+          sub: message || "Your phone has an older APK signed with a different key. Back up JSON in Settings, uninstall once, then install Downloads/LedgerFlow/LedgerFlow-latest.apk.",
+          percent: 100,
+          readyToRestart: true,
+          onRestart: () => { hideFullUpdateOverlay(); switchView("settings"); }
+        });
+        const rBtn = document.getElementById("full-update-restart-btn");
+        if (rBtn) rBtn.textContent = "Open Settings to Backup";
+      } else {
+        hideFullUpdateOverlay();
+        toast(message || "APK installation did not complete.", true);
+      }
+    };
+
+    window.ledgerFlowAndroidResume = () => {
+      const ov = document.getElementById("full-update-overlay");
+      const rBtn = document.getElementById("full-update-restart-btn");
+      if (ov && !ov.classList.contains("hidden") && rBtn && /Retry/i.test(rBtn.textContent || "")) {
+        toast("Tap 'Retry Update Now' to continue installing.");
+      }
+    };
+
     if (needsBio || needsPin) {
       const overlay = document.getElementById("pin-lock-overlay");
       const bioBtn = document.getElementById("biometric-unlock-btn");
@@ -9549,7 +9637,6 @@
       const finishUnlock = () => {
         errBox.classList.add("hidden");
         overlay.classList.add("hidden");
-        processAutoRecurring();
         switchView("overview");
       };
 
@@ -9579,7 +9666,6 @@
 
       if (needsBio) setTimeout(tryBio, 180);
     } else {
-      processAutoRecurring();
       switchView("overview");
     }
 
