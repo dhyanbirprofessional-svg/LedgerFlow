@@ -2668,7 +2668,9 @@ namespace LedgerFlowHost {
 
                 var lines = new List<List<PdfTextFrag>>();
                 foreach (var f in pFrags) {
-                    if (lines.Count > 0 && Math.Abs(lines[lines.Count - 1][0].Y - f.Y) <= 2.8) {
+                    double curFs = f.FontSize > 0 ? f.FontSize : 9.0;
+                    double yTol = Math.Max(2.8, Math.Min(4.6, curFs * 0.42));
+                    if (lines.Count > 0 && Math.Abs(lines[lines.Count - 1][0].Y - f.Y) <= yTol) {
                         lines[lines.Count - 1].Add(f);
                     } else {
                         lines.Add(new List<PdfTextFrag> { f });
@@ -2785,6 +2787,11 @@ namespace LedgerFlowHost {
                         }
                         if (RowHasContent(rawRow)) rows.Add(rawRow);
                         continue;
+                    }
+
+                    if (inSummarySection && !nextRowIsSummaryValues && activeHeaderCols != null && spans.Count >= 3 && IsPdfDateLikeText(spans[0].Text)) {
+                        // Mid-file subtotal / Carried Forward ended and a new dated transaction row resumed without repeating the header
+                        inSummarySection = false;
                     }
 
                     if (inSummarySection || nextRowIsSummaryValues) {

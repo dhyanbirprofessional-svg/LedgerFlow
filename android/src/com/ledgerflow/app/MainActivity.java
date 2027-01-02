@@ -145,6 +145,9 @@ public class MainActivity extends Activity {
                     if ("/mobile.css".equals(path)) {
                         return assetResponse("ui/mobile.css", "text/css");
                     }
+                    if ("/brand-emblem.jpg".equals(path)) {
+                        return assetResponse("ui/brand-emblem.jpg", "image/jpeg");
+                    }
                     if ("/app.js".equals(path)) {
                         return assetResponse("ui/app.js", "application/javascript");
                     }

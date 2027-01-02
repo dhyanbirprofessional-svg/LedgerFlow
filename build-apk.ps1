@@ -35,6 +35,7 @@ Copy-Item (Join-Path $uiSrc "index.html") (Join-Path $assetsUi "index.html") -Fo
 Copy-Item (Join-Path $uiSrc "styles.css") (Join-Path $assetsUi "styles.css") -Force
 Copy-Item (Join-Path $uiSrc "mobile.css") (Join-Path $assetsUi "mobile.css") -Force
 Copy-Item (Join-Path $uiSrc "app.js") (Join-Path $assetsUi "app.js") -Force
+if (Test-Path (Join-Path $uiSrc "brand-emblem.jpg")) { Copy-Item (Join-Path $uiSrc "brand-emblem.jpg") (Join-Path $assetsUi "brand-emblem.jpg") -Force }
 
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 $genDir = Join-Path $work "gen"
@@ -76,7 +77,7 @@ try {
         if ($existing) { $existing.Delete() }
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $_.Name, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
     }
-    foreach ($assetName in @("index.html", "styles.css", "mobile.css", "app.js")) {
+    foreach ($assetName in @("index.html", "styles.css", "mobile.css", "app.js", "brand-emblem.jpg")) {
         $entryPath = "assets/ui/" + $assetName
         $existing = $zip.GetEntry($entryPath)
         if ($existing) { $existing.Delete() }

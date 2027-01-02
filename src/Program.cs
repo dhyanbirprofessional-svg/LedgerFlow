@@ -351,6 +351,10 @@ namespace LedgerFlowHost {
                 ServeEmbedded(ns, "ui.mobile.css", "text/css; charset=utf-8");
                 return;
             }
+            if (path == "/brand-emblem.jpg") {
+                ServeEmbedded(ns, "ui.brand-emblem.jpg", "image/jpeg");
+                return;
+            }
             if (path == "/app.js") {
                 ServeEmbedded(ns, "ui.app.js", "application/javascript; charset=utf-8");
                 return;

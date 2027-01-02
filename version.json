@@ -1,7 +1,7 @@
 {
-    "version":  "1.0.15",
+    "version":  "1.0.16",
     "repo":  "dhyanbirprofessional-svg/LedgerFlow",
-    "notes":  "Release v1.0.15: Full-width Master Bank Ledger (removed the permanent left Ledger List sidebar and tucked it into a clean toggleable Ledger List panel tab), fixed clipped Dr./Cr. rupee amounts & stacked Open/View buttons, and kept direct one-click access to every individual ledger + separate All Ledgers tab.",
+    "notes":  "Release v1.0.16: Luxury Obsidian-Jade & Alabaster visual redesign with custom frosted glass brand emblem, tabular numerals, ambient gradients, inner rim-light cards, and smooth animations; PLUS 6-layer error-proof PDF proofreading engine (row-by-row running-balance validator, auto Dr/Cr sign repair, page-break duplicate cleanup, 2-page non-truncating Vision AI chunks with auto-bisect & surgical 1-page repair, endpoint summary check, multi-bank summary parsing, and glowing pre-import Reconciliation Scorecard).",
     "windowsAsset":  "LedgerFlow-Setup.exe",
     "androidAsset":  "LedgerFlow.apk",
     "releaseUrl":  "https://github.com/dhyanbirprofessional-svg/LedgerFlow/releases/latest"

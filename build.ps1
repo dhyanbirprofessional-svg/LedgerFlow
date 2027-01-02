@@ -23,6 +23,7 @@ if (-not (Test-Path $ico)) {
     /resource:"$root\src\ui\styles.css,ui.styles.css" `
     /resource:"$root\src\ui\mobile.css,ui.mobile.css" `
     /resource:"$root\src\ui\app.js,ui.app.js" `
+    /resource:"$root\src\ui\brand-emblem.jpg,ui.brand-emblem.jpg" `
     "$root\src\Program.cs" "$root\src\StatementParser.cs" "$root\src\AssemblyInfo.cs" `
     /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
     /reference:System.Xml.dll /reference:System.IO.Compression.dll `

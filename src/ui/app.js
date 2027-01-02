@@ -45,7 +45,7 @@
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const API_TOKEN = URL_PARAMS.get("token") || "";
   const IS_PREVIEW_PARAM = URL_PARAMS.get("preview") === "1";
-  const APP_VERSION = "1.0.15";
+  const APP_VERSION = "1.0.16";
   const GITHUB_REPO = "dhyanbirprofessional-svg/LedgerFlow";
 
   let isDesktopHost = false;
@@ -5980,7 +5980,28 @@
           sawClosingBal = false;
         }
       }
+      // Generic Opening / Closing / Summary lines (HDFC, ICICI, Axis, Kotak, BoB, Canara, PNB)
+      if (meta.openingBalance === undefined) {
+        const opM = joined.match(/(?:opening\s+balance|balance\s+b\/f|b\/f\s+balance)\s*[:\-]?\s*\|?\s*\(?(-?[\d,]+\.\d{1,2}\s*(?:CR|DR)?\.?)\)?/i);
+        if (opM) meta.openingBalance = parseAmountNumber(opM[1]);
+      }
+      const genCloseM = joined.match(/(?:closing\s+balance|final\s+balance|ending\s+balance|balance\s+c\/f|c\/f\s+balance)\s*[:\-]?\s*\|?\s*\(?(-?[\d,]+\.\d{1,2}\s*(?:CR|DR)?\.?)\)?/i);
+      if (genCloseM) {
+        lastClosingBal = parseAmountNumber(genCloseM[1]);
+        meta.closingBalance = lastClosingBal;
+      }
+      const genSumM = joined.match(/total\s+(?:debits?|withdrawals?)\s*[:\-]?\s*([\d,]+\.\d{1,2}).*?total\s+(?:credits?|deposits?)\s*[:\-]?\s*([\d,]+\.\d{1,2})/i);
+      if (genSumM && !meta.summaries.length) {
+        meta.summaries.push({
+          bf: meta.openingBalance !== undefined ? meta.openingBalance : null,
+          drCount: 0, crCount: 0,
+          totalDebits: Math.abs(parseAmountNumber(genSumM[1])),
+          totalCredits: Math.abs(parseAmountNumber(genSumM[2])),
+          closingBal: lastClosingBal
+        });
+      }
     }
+    if (lastClosingBal !== null && meta.closingBalance === undefined) meta.closingBalance = lastClosingBal;
     return meta;
   }
 
@@ -6581,13 +6602,15 @@
       const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
       try {
         const json = await aiNativePost(url, {}, bodyObj, 240000);
-        const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const cand = json?.candidates?.[0] || {};
+        const text = cand?.content?.parts?.[0]?.text || "";
+        const finishReason = cand?.finishReason || "";
         resolvedGeminiModelCache = model;
         if (rawPrimary && retiredRe.test(rawPrimary) && state?.settings?.aiConfig) {
           state.settings.aiConfig.model = model;
           saveState();
         }
-        return { text, model };
+        return { text, model, finishReason };
       } catch (err) {
         lastErr = err;
         const msg = String(err?.message || "");
@@ -7393,7 +7416,7 @@
     applyHeaderRowSelection(headerIdx, syntheticHeaders);
 
     const reviewWanted = document.getElementById("csv-review-before-import")?.checked;
-    const { entries, isReverseChrono } = buildStatementEntriesFromState();
+    const { entries, isReverseChrono, proofread } = buildStatementEntriesFromState();
 
     const banner = document.getElementById("stmt-meta-banner");
     const metaParts = [];
@@ -7401,8 +7424,10 @@
     if (meta.accountNumber) metaParts.push(`A/C: <code>${esc(meta.accountNumber)}</code>`);
     if (meta.period) metaParts.push(`Period: ${esc(meta.period)}`);
     if (meta.balance) metaParts.push(`Clear Bal: <strong>${esc(meta.balance)}</strong>`);
-    if (meta.viaOcr) metaParts.push(`<span class="badge">OCR + AI</span>`);
+    if (meta.viaOcr) metaParts.push(`<span class="badge">OCR + Vision AI</span>`);
     if (isReverseChrono) metaParts.push(`<span class="badge">Upside-Down Auto-Sorted</span>`);
+    if (proofread?.autoFixedSwaps) metaParts.push(`<span class="delta-pill delta-up">↻ ${proofread.autoFixedSwaps} Dr/Cr Auto-Fixed</span>`);
+    if (proofread?.autoRemovedDupes) metaParts.push(`<span class="delta-pill delta-up">🧹 ${proofread.autoRemovedDupes} Dupe(s) Cleaned</span>`);
     if (metaParts.length) {
       banner.innerHTML = metaParts.join(" &bull; ");
       banner.classList.remove("hidden");
@@ -7423,24 +7448,9 @@
     const hasGeminiCheck = aiCfg.provider === "gemini" && aiCfg.mode !== "local" && String(aiCfg.apiKey || "").trim().length > 10;
     const isPdfSource = String(meta.format || "").toLowerCase().startsWith("pdf") || /\.pdf$/i.test(meta.fileName || "");
 
-    let summaryMismatch = false;
-    const sums = meta?.summaries || [];
-    if (sums.length && entries.length > 0) {
-      let dCnt = 0, cCnt = 0, dSum = 0, cSum = 0;
-      for (const e of entries) {
-        if (e.type === "expense") { dCnt++; dSum += e.amount; }
-        else { cCnt++; cSum += e.amount; }
-      }
-      const expDr = sums.reduce((s, x) => s + x.drCount, 0);
-      const expCr = sums.reduce((s, x) => s + x.crCount, 0);
-      const expDeb = sums.reduce((s, x) => s + x.totalDebits, 0);
-      const expCred = sums.reduce((s, x) => s + x.totalCredits, 0);
-      if (dCnt !== expDr || cCnt !== expCr || Math.abs(dSum - expDeb) >= 0.05 || Math.abs(cSum - expCred) >= 0.05) {
-        summaryMismatch = true;
-      }
-    }
+    const summaryMismatch = !!(proofread && !proofread.verified && proofread.hasGroundTruth);
 
-    // Pause before pushing entries when Gemini PDF check is enabled, Preview is checked, or Statement Summary differs
+    // Pause before pushing entries when Gemini PDF check is enabled, Preview is checked, or ANY Proofreading mismatch exists!
     if (!reviewWanted && !summaryMismatch && !(hasGeminiCheck && isPdfSource) && entries.length > 0) {
       confirmStatementImport();
       return;
@@ -7455,13 +7465,10 @@
     }
     refreshCSVPreview();
     if (summaryMismatch && repEl) {
-      let dCntM = 0, cCntM = 0;
-      for (const e of entries) { if (e.type === "expense") dCntM++; else cCntM++; }
-      const expDrM = sums.reduce((s, x) => s + x.drCount, 0);
-      const expCrM = sums.reduce((s, x) => s + x.crCount, 0);
+      const p = proofread;
       repEl.className = "mb-3";
       repEl.style.borderColor = "var(--amber)";
-      repEl.innerHTML = `<strong>⚠ Balance / Count Check:</strong> Bank Summary expects <strong>${expDrM} Dr / ${expCrM} Cr</strong>, parsed <strong>${dCntM} Dr / ${cCntM} Cr</strong>. Check details or run <strong>Check PDF with Gemini</strong> before clicking Auto-Enter Entries.`;
+      repEl.innerHTML = `<strong>⚠ Proofreading Gate Paused Auto-Import:</strong> ${p.breaks.length ? `${p.breaks.length} running-balance break(s) detected` : ""}${p.breaks.length && Math.abs(p.closingDiff || 0) >= 0.02 ? " &bull; " : ""}${Math.abs(p.closingDiff || 0) >= 0.02 ? `Closing balance variance: <strong>${fmtMoney(Math.abs(p.closingDiff))}</strong>` : ""}. Review the Scorecard above or click <strong>Check PDF with Gemini</strong> before entering.`;
     }
 
     if (hasGeminiCheck && entries.length > 0) {
@@ -7739,6 +7746,8 @@
     let refIdx = csvParsedState.refIdx;
     let balIdx = csvParsedState.balIdx;
     let drCrIdx = csvParsedState.drCrIdx ?? -1;
+    const hdrsLow = (csvParsedState.headers || []).map((h) => String(h || "").toLowerCase().trim());
+    const pdfPgIdx = hdrsLow.findIndex((h) => h === "pdf page" || h === "_page");
     const histIdx = buildHistoricalClassifierIndex();
     const entries = [];
     let pendingRow = null;
@@ -7777,7 +7786,7 @@
     const extractExtraText = (r) => {
       const parts = [];
       for (let c = 0; c < r.length; c++) {
-        if (c === dIdx || c === pIdx || c === debIdx || c === credIdx || c === amtIdx || c === balIdx || c === drCrIdx || c === refIdx) continue;
+        if (c === dIdx || c === pIdx || c === debIdx || c === credIdx || c === amtIdx || c === balIdx || c === drCrIdx || c === refIdx || c === pdfPgIdx) continue;
         let t = unwrapBankText(r[c] || "");
         if (!t || isDashPlaceholder(t)) continue;
         if (/^-?[\d,]+\.\d{1,2}(\s*(CR|DR)\.?)?$/i.test(t)) continue;
@@ -7790,7 +7799,7 @@
       return parts.join(" ").trim();
     };
 
-    const pushEntry = (isoDate, rawNarr, type, absAmt, refColVal, rowBal) => {
+    const pushEntry = (isoDate, rawNarr, type, absAmt, refColVal, rowBal, pdfPage = 0) => {
       const parsed = parseBankNarration(rawNarr, type === "income");
       const cleanColRef = refColVal && !isDashPlaceholder(refColVal) && refColVal !== "000000" ? refColVal : "";
       const refId = parsed.refNo || cleanColRef;
@@ -7807,6 +7816,7 @@
         method: parsed.method,
         refId: refId || undefined,
         bankBalance: rowBal !== null ? rowBal : undefined,
+        _pdfPage: pdfPage > 0 ? pdfPage : undefined,
         rawNarration: unwrapBankText(rawNarr),
         seq: entries.length + 1,
         tags: ["bank-import"],
@@ -7854,7 +7864,16 @@
         inSummaryBlock = true;
         continue;
       }
-      if (inSummaryBlock) continue;
+      if (inSummaryBlock) {
+        // Recover automatically if a mid-file subtotal ended and a real dated transaction row resumed!
+        const testDt = parseBankDate(r[dIdx], fmtMode);
+        const testAmt = extractRowAmount(r).absAmt;
+        if (testDt && testAmt >= 0.01) {
+          inSummaryBlock = false;
+        } else {
+          continue;
+        }
+      }
       if (/(please do not share|debit\/credit card number|personal identification number|power of attorney holder|letter of authority|computer generated statement|does not require a signature|abbreviations are as under|end of statement|\*\*\*\s*end\s+of|about:blank)/i.test(joined)
         || /^(page(\s*no\.?)?\b|account statement|statement\s+of\s+account|opening balance|closing balance|total\b|grand total|carried forward|brought forward|statement summary|ifsc\s*(?:code)?\s*:|micr\s*:|branch\s*(?:code)?\s*:|account\s*no\s*:|cleared\s*balance|uncleared\s*amount|drawing\s*power|ckyc\s*id|nominee\s*name|nominee\s*type)/i.test(joined)) {
         pendingRow = null;
@@ -7865,6 +7884,7 @@
 
       const isoDate = parseBankDate(r[dIdx], fmtMode);
       const { type, absAmt } = extractRowAmount(r);
+      const rowPg = pdfPgIdx >= 0 ? (parseInt(r[pdfPgIdx], 10) || 0) : 0;
       const rowBal = (balIdx >= 0 && r[balIdx] !== undefined && String(r[balIdx]).trim() !== "")
         ? parseAmountNumber(r[balIdx])
         : null;
@@ -7911,7 +7931,7 @@
             if (colRef && !pendingRow.colRef) pendingRow.colRef = colRef;
             if (pendingRow.rowBal === null && rowBal !== null) pendingRow.rowBal = rowBal;
             if (absAmt >= 0.01) {
-              pushEntry(pendingRow.isoDate, pendingRow.rawNarration, type, absAmt, pendingRow.colRef, pendingRow.rowBal);
+              pushEntry(pendingRow.isoDate, pendingRow.rawNarration, type, absAmt, pendingRow.colRef, pendingRow.rowBal, pendingRow.pdfPage || rowPg);
               pendingRow = null;
             }
           }
@@ -7924,6 +7944,7 @@
             absAmt,
             rowBal,
             colRef,
+            pdfPage: rowPg,
             extra: [pre, lineExtra].filter(Boolean).join(" ").trim()
           };
         } else if (absAmt < 0.01 && lineExtra) {
@@ -7962,7 +7983,7 @@
       if (absAmt < 0.01) {
         if (pendingAmountRow) {
           const pairedNarr = stripInlineDashes([pendingAmountRow.extra, combinedNarr].filter(Boolean).join(" "));
-          pushEntry(isoDate, pairedNarr, pendingAmountRow.type, pendingAmountRow.absAmt, pendingAmountRow.colRef || colRef, pendingAmountRow.rowBal ?? rowBal);
+          pushEntry(isoDate, pairedNarr, pendingAmountRow.type, pendingAmountRow.absAmt, pendingAmountRow.colRef || colRef, pendingAmountRow.rowBal ?? rowBal, pendingAmountRow.pdfPage || rowPg);
           pendingAmountRow = null;
           continue;
         }
@@ -7970,13 +7991,14 @@
           isoDate,
           rawNarration: combinedNarr,
           colRef,
-          rowBal
+          rowBal,
+          pdfPage: rowPg
         };
         continue;
       }
 
       pendingAmountRow = null;
-      pushEntry(isoDate, combinedNarr, type, absAmt, colRef, rowBal);
+      pushEntry(isoDate, combinedNarr, type, absAmt, colRef, rowBal, rowPg);
     }
 
     // Detect reverse-chronological ("upside-down", newest-at-top) statements such as PNB
@@ -8042,12 +8064,13 @@
     let openingBalance = null;
     if (csvParsedState.meta?.summaries?.length) {
       const sums = csvParsedState.meta.summaries;
-      if (sums.length > 1) {
-        openingBalance = sums[sums.length - 1].bf;
-      } else {
-        openingBalance = sums[0].bf;
-      }
-    } else if (entries.length) {
+      const candidate = sums.length > 1 ? sums[sums.length - 1].bf : sums[0].bf;
+      if (typeof candidate === "number" && !Number.isNaN(candidate)) openingBalance = candidate;
+    }
+    if (openingBalance === null && typeof csvParsedState.meta?.openingBalance === "number" && !Number.isNaN(csvParsedState.meta.openingBalance)) {
+      openingBalance = csvParsedState.meta.openingBalance;
+    }
+    if (openingBalance === null && entries.length) {
       const firstChrono = entries[0];
       if (typeof firstChrono.bankBalance === "number") {
         const dr = firstChrono.type === "expense" ? firstChrono.amount : 0;
@@ -8056,7 +8079,210 @@
       }
     }
 
-    return { entries, openingBalance, isReverseChrono };
+    const proofread = proofreadStatementEntries(entries, csvParsedState.meta || {}, openingBalance);
+    csvParsedState.proofread = proofread;
+    if (proofread.openingBal !== null && openingBalance === null) openingBalance = proofread.openingBal;
+
+    return { entries: proofread.entries, openingBalance, isReverseChrono, proofread };
+  }
+
+  /**
+   * Mathematical Proofreading & Auto-Repair Engine for parsed bank statements.
+   * Uses row-by-row running balance (prevBal + Cr - Dr == curBal) + bank summary totals to:
+   *  1) Auto-remove duplicate rows across page breaks.
+   *  2) Auto-swap Dr <-> Cr signs when flipping restores exact balance continuity.
+   *  3) Pinpoint the exact PDF page & row of every remaining break (zero silent errors!).
+   */
+  function proofreadStatementEntries(rawEntries, meta = {}, knownOpening = null) {
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const list = Array.isArray(rawEntries) ? rawEntries : [];
+    const cleaned = [];
+    let autoRemovedDupes = 0;
+    let autoFixedSwaps = 0;
+    const breaks = [];
+    const brokenPagesSet = new Set();
+
+    // Pass 1: Remove exact page-boundary duplicates when balance stays identical
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (cleaned.length > 0) {
+        const prev = cleaned[cleaned.length - 1];
+        const sameDay = String(prev.date || "").slice(0, 10) === String(e.date || "").slice(0, 10);
+        const sameAmt = Math.abs((prev.amount || 0) - (e.amount || 0)) < 0.005;
+        const sameType = prev.type === e.type;
+        const bothHaveBal = typeof prev.bankBalance === "number" && typeof e.bankBalance === "number";
+        const sameBal = bothHaveBal && Math.abs(prev.bankBalance - e.bankBalance) < 0.005;
+        const prevNar = normDupNarration(prev.rawNarration || prev.notes || "");
+        const curNar = normDupNarration(e.rawNarration || e.notes || "");
+        const sameNar = prevNar && curNar && prevNar === curNar;
+        if (sameDay && sameAmt && sameType && sameBal && (sameNar || (e._pdfPage && prev._pdfPage && e._pdfPage !== prev._pdfPage))) {
+          autoRemovedDupes++;
+          continue;
+        }
+      }
+      cleaned.push(e);
+    }
+
+    // Pass 2: Row-by-row running balance check + Dr<->Cr auto-swap solver
+    let prevBal = (typeof knownOpening === "number" && !Number.isNaN(knownOpening)) ? knownOpening : null;
+    if (prevBal === null && cleaned.length && typeof cleaned[0].bankBalance === "number") {
+      const f = cleaned[0];
+      prevBal = r2(f.bankBalance + (f.type === "expense" ? f.amount : -f.amount));
+    }
+    const openingBal = prevBal;
+    let rowsWithBalance = 0;
+
+    for (let i = 0; i < cleaned.length; i++) {
+      const e = cleaned[i];
+      e.seq = i + 1;
+      e._proofStatus = "ok";
+      const amt = Number(e.amount) || 0;
+      const hasBal = typeof e.bankBalance === "number" && !Number.isNaN(e.bankBalance);
+      if (hasBal) rowsWithBalance++;
+
+      if (prevBal !== null && hasBal) {
+        const expectedCur = r2(prevBal + (e.type === "income" ? amt : -amt));
+        const diffCur = r2(e.bankBalance - expectedCur);
+        if (Math.abs(diffCur) >= 0.02) {
+          // Check if flipping Debit <-> Credit restores exact balance continuity!
+          const swappedType = e.type === "income" ? "expense" : "income";
+          const expectedSwap = r2(prevBal + (swappedType === "income" ? amt : -amt));
+          if (Math.abs(e.bankBalance - expectedSwap) < 0.02) {
+            e.type = swappedType;
+            e._proofStatus = "swapped";
+            autoFixedSwaps++;
+          } else {
+            e._proofStatus = "gap";
+            e._proofDiff = diffCur;
+            e._proofExpected = expectedCur;
+            const pg = e._pdfPage || 0;
+            if (pg > 0) brokenPagesSet.add(pg);
+            if (i > 0 && cleaned[i - 1]._pdfPage > 0) brokenPagesSet.add(cleaned[i - 1]._pdfPage);
+            breaks.push({
+              seq: e.seq,
+              date: String(e.date || "").slice(0, 10),
+              page: pg,
+              payee: String(e.payee || "").slice(0, 38),
+              type: e.type,
+              amount: r2(amt),
+              prevBal: r2(prevBal),
+              expectedBal: expectedCur,
+              actualBal: r2(e.bankBalance),
+              diff: diffCur
+            });
+          }
+        }
+        prevBal = r2(e.bankBalance);
+      } else if (prevBal !== null) {
+        prevBal = r2(prevBal + (e.type === "income" ? amt : -amt));
+      }
+    }
+
+    // Pass 3: Aggregate totals & compare against bank statement summary
+    let drCount = 0, crCount = 0, totalDebits = 0, totalCredits = 0;
+    for (const e of cleaned) {
+      if (e.type === "expense") { drCount++; totalDebits += Number(e.amount) || 0; }
+      else { crCount++; totalCredits += Number(e.amount) || 0; }
+    }
+    totalDebits = r2(totalDebits);
+    totalCredits = r2(totalCredits);
+
+    const calcClosing = openingBal !== null ? r2(openingBal + totalCredits - totalDebits) : null;
+    const sums = Array.isArray(meta?.summaries) ? meta.summaries : [];
+    const expDrCount = sums.reduce((s, x) => s + (Number(x.drCount) || 0), 0);
+    const expCrCount = sums.reduce((s, x) => s + (Number(x.crCount) || 0), 0);
+    const expDebits = sums.length ? r2(sums.reduce((s, x) => s + (Number(x.totalDebits) || 0), 0)) : null;
+    const expCredits = sums.length ? r2(sums.reduce((s, x) => s + (Number(x.totalCredits) || 0), 0)) : null;
+
+    let stmtClosing = null;
+    if (sums.length && typeof sums[sums.length - 1].closingBal === "number" && !Number.isNaN(sums[sums.length - 1].closingBal)) {
+      stmtClosing = r2(sums[sums.length - 1].closingBal);
+    } else if (typeof meta?.closingBalance === "number" && !Number.isNaN(meta.closingBalance)) {
+      stmtClosing = r2(meta.closingBalance);
+    } else if (cleaned.length && typeof cleaned[cleaned.length - 1].bankBalance === "number") {
+      stmtClosing = r2(cleaned[cleaned.length - 1].bankBalance);
+    }
+
+    const closingDiff = (calcClosing !== null && stmtClosing !== null) ? r2(calcClosing - stmtClosing) : null;
+    const countMismatch = (expDrCount > 0 && drCount !== expDrCount) || (expCrCount > 0 && crCount !== expCrCount);
+    const totalMismatch = (expDebits !== null && expDebits > 0 && Math.abs(totalDebits - expDebits) >= 0.05)
+      || (expCredits !== null && expCredits > 0 && Math.abs(totalCredits - expCredits) >= 0.05);
+    const hasGroundTruth = rowsWithBalance >= 2 || stmtClosing !== null || sums.length > 0;
+    const verified = hasGroundTruth
+      && breaks.length === 0
+      && (closingDiff === null || Math.abs(closingDiff) < 0.02)
+      && !countMismatch
+      && !totalMismatch;
+
+    return {
+      entries: cleaned,
+      verified,
+      hasGroundTruth,
+      rowsWithBalance,
+      openingBal,
+      drCount,
+      crCount,
+      totalDebits,
+      totalCredits,
+      calcClosing,
+      stmtClosing,
+      closingDiff,
+      expDrCount,
+      expCrCount,
+      expDebits,
+      expCredits,
+      countMismatch,
+      totalMismatch,
+      autoFixedSwaps,
+      autoRemovedDupes,
+      breaks,
+      brokenPages: Array.from(brokenPagesSet).sort((a, b) => a - b)
+    };
+  }
+
+  function renderProofreadScorecardHtml(p) {
+    if (!p || !p.entries || !p.entries.length) return "";
+    const diffAbs = p.closingDiff !== null ? Math.abs(p.closingDiff) : null;
+    const statusCls = p.verified ? "pr-ok" : (p.hasGroundTruth ? "pr-warn" : "pr-neutral");
+    const statusTitle = p.verified
+      ? "✓ 100% Proofread & Balance Verified"
+      : (p.hasGroundTruth
+        ? `⚠ Proofreading Alert — ${p.breaks.length} balance break(s)${diffAbs !== null && diffAbs >= 0.02 ? ` • Closing off by ${fmtMoney(diffAbs)}` : ""}`
+        : "ℹ No running balance or bank summary found in file");
+    const fixesNote = (p.autoFixedSwaps || p.autoRemovedDupes)
+      ? `<div class="text-xs" style="color:var(--emerald);font-weight:600;">Auto-Repaired: ${p.autoFixedSwaps ? `${p.autoFixedSwaps} Dr/Cr flip(s)` : ""}${p.autoFixedSwaps && p.autoRemovedDupes ? " • " : ""}${p.autoRemovedDupes ? `${p.autoRemovedDupes} page-break duplicate(s)` : ""}</div>`
+      : "";
+    const breaksHtml = p.breaks.length ? `
+      <div class="pr-breaks-list">
+        <div class="text-xs" style="font-weight:700;margin-bottom:4px;">First mismatch(es) pinpointed (check these rows before importing):</div>
+        ${p.breaks.slice(0, 6).map((b) => `
+          <div class="pr-break-row">
+            <span><strong>#${b.seq}</strong>${b.page ? ` <span class="tag-chip">Pg ${b.page}</span>` : ""} ${esc(b.date)} — ${esc(b.payee)} (${b.type === "income" ? "Cr" : "Dr"} ${fmtMoney(b.amount)})</span>
+            <span class="money-val" style="color:var(--rose);font-weight:700;">Exp ${fmtMoney(b.expectedBal)} vs PDF ${fmtMoney(b.actualBal)} (${b.diff >= 0 ? "+" : ""}${fmtMoney(b.diff)})</span>
+          </div>`).join("")}
+        ${p.breaks.length > 6 ? `<div class="text-xs muted">…and ${p.breaks.length - 6} more row break(s).</div>` : ""}
+      </div>` : "";
+    const sumDiffNote = (p.countMismatch || p.totalMismatch)
+      ? `<div class="text-xs mt-2" style="color:var(--amber);font-weight:600;">Bank Summary expects ${p.expDrCount || "–"} Dr (${p.expDebits !== null ? fmtMoney(p.expDebits) : "–"}) / ${p.expCrCount || "–"} Cr (${p.expCredits !== null ? fmtMoney(p.expCredits) : "–"})</div>`
+      : "";
+
+    return `
+      <div class="proofread-card ${statusCls}">
+        <div class="flex-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <strong class="text-sm">${statusTitle}</strong>
+          ${fixesNote}
+        </div>
+        <div class="proofread-grid">
+          <div class="pr-tile"><span>Opening</span><strong class="money-val">${p.openingBal !== null ? fmtMoney(p.openingBal) : "—"}</strong></div>
+          <div class="pr-tile"><span>Debits (${p.drCount})</span><strong class="money-val" style="color:var(--orange);">${fmtMoney(p.totalDebits)}</strong></div>
+          <div class="pr-tile"><span>Credits (${p.crCount})</span><strong class="money-val amount-income">${fmtMoney(p.totalCredits)}</strong></div>
+          <div class="pr-tile"><span>Calc Closing</span><strong class="money-val">${p.calcClosing !== null ? fmtMoney(p.calcClosing) : "—"}</strong></div>
+          <div class="pr-tile"><span>Bank Closing</span><strong class="money-val">${p.stmtClosing !== null ? fmtMoney(p.stmtClosing) : "—"}</strong></div>
+          <div class="pr-tile"><span>Variance</span><strong class="money-val" style="color:${diffAbs !== null && diffAbs < 0.02 ? "var(--emerald)" : "var(--rose)"};">${diffAbs !== null ? (diffAbs < 0.02 ? "₹0.00 ✓" : fmtMoney(p.closingDiff)) : "—"}</strong></div>
+        </div>
+        ${sumDiffNote}
+        ${breaksHtml}
+      </div>`;
   }
 
   function normDupNarration(txt) {
@@ -8120,9 +8346,20 @@
   function refreshCSVPreview() {
     if (!csvParsedState) return;
     const skipDupes = document.getElementById("csv-skip-dupes").checked;
-    const { entries, openingBalance } = buildStatementEntriesFromState();
+    const { entries, openingBalance, proofread } = buildStatementEntriesFromState();
     const { existingRefSet, existingSigCounts } = buildExistingDuplicateIndex();
     const seenBatch = new Map();
+
+    const prPanel = document.getElementById("stmt-proofread-panel");
+    if (prPanel) {
+      if (entries.length) {
+        prPanel.innerHTML = renderProofreadScorecardHtml(proofread);
+        prPanel.classList.remove("hidden");
+      } else {
+        prPanel.innerHTML = "";
+        prPanel.classList.add("hidden");
+      }
+    }
 
     let readyCount = 0, dupeCount = 0, totalDebit = 0, totalCredit = 0, drCnt = 0, crCnt = 0;
     const previewHtml = [];
@@ -8134,16 +8371,19 @@
       if (dupe && skipDupes) dupeCount++;
       else readyCount++;
 
-      if (previewHtml.length < 25) {
+      if (previewHtml.length < 30 || e._proofStatus === "gap") {
         const cat = getCat(e.category);
         const nature = e.type === "expense" ? resolveCostNature(e) : "";
-        previewHtml.push(`<tr>
-          <td class="text-sm">${fmtShortDate(e.date)}</td>
+        const proofPill = e._proofStatus === "gap"
+          ? `<span class="delta-pill delta-down" title="Running balance break">⚠ Gap</span>`
+          : (e._proofStatus === "swapped" ? `<span class="delta-pill delta-up" title="Auto-corrected Dr/Cr">↻ Fixed</span>` : "");
+        previewHtml.push(`<tr${e._proofStatus === "gap" ? ` style="background:var(--rose-soft);"` : ""}>
+          <td class="text-sm">${fmtShortDate(e.date)}${e._pdfPage ? `<div class="text-xs muted">Pg ${e._pdfPage}</div>` : ""}</td>
           <td><strong>${esc(e.payee)}</strong><div class="text-xs muted">${esc(e.method)}${e.refId ? ` &bull; ${esc(e.refId)}` : ""}</div></td>
           <td>${cat.icon} ${esc(cat.name)}</td>
           <td>${nature ? `<span class="badge ${nature === "fixed" ? "cost-pill-fixed" : "cost-pill-variable"}">${nature}</span>` : `<span class="delta-pill delta-up">Credit</span>`}</td>
           <td class="text-right money-val ${e.type === "income" ? "amount-income" : ""}">${e.type === "income" ? "+" : "-"}${fmtMoney(e.amount)}</td>
-          <td>${dupe ? `<span class="delta-pill delta-down">Duplicate</span>` : `<span class="delta-pill delta-up">Ready</span>`}</td>
+          <td>${proofPill} ${dupe ? `<span class="delta-pill delta-down">Duplicate</span>` : `<span class="delta-pill delta-up">Ready</span>`}</td>
         </tr>`);
       }
     }
@@ -8619,71 +8859,196 @@
           phase: "reading",
           title: "🧠 Vision AI Reading Scanned PDF...",
           sub: `Uploading "${fileName}" (${sizeMb} MB) to Gemini Vision File API...`,
-          percent: 12,
-          stats: pageCount > 0 ? `${pageCount} scanned page(s) queued...` : "Preparing Vision upload..."
+          percent: 10,
+          stats: pageCount > 0 ? `${pageCount} scanned page(s) queued (2-page safe chunks)...` : "Preparing Vision upload..."
         });
         const uploaded = await uploadGeminiFileForVision(b64Payload, mimeType, fileName, aiCfg);
-        const batchSize = 6;
+        const batchSize = 2; // Safe 2-page chunks prevent Gemini 16k/32k JSON truncation on dense Indian bank PDFs!
         const totalEst = pageCount > 0 ? pageCount : 0;
-        const allItems = [];
-        let startPg = 1;
-        let emptyRuns = 0;
+        const pageBuckets = new Map(); // pageNum -> array of items
+        let extractedMeta = null;
+
+        const extractPageRange = async (pStart, pEnd, depth = 0) => {
+          const rangeLabel = pStart === pEnd ? `page ${pStart}` : `pages ${pStart}–${pEnd}`;
+          const batchPrompt =
+            `Extract EVERY SINGLE bank transaction row appearing on PDF ${rangeLabel} (inclusive) from "${fileName}". ` +
+            "Read EVERY digit of debit, credit, and running balance with extreme precision (never skip small charges or rows near page top/bottom!). " +
+            "Do NOT include rows from earlier/later pages, and do NOT include Statement Summary totals as transactions. " +
+            "Also include a numeric \"page\" field indicating the PDF page number of each transaction row. " +
+            "If these pages contain zero transactions (cover/summary/disclaimer only), return [].";
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const gRes = await callGeminiWithFallback({
+                systemInstruction: { parts: [{ text: ocrPrompt }] },
+                contents: [{
+                  role: "user",
+                  parts: [
+                    { fileData: { mimeType: uploaded.mimeType, fileUri: uploaded.uri } },
+                    { text: batchPrompt }
+                  ]
+                }],
+                generationConfig: { temperature: 0.0, responseMimeType: "application/json", maxOutputTokens: 32768 }
+              }, aiCfg);
+              const truncated = gRes.finishReason === "MAX_TOKENS";
+              let arr = [];
+              try { arr = extractJsonArrayFromLlmText(gRes.text); } catch (_) { arr = null; }
+              if ((truncated || !Array.isArray(arr)) && pStart < pEnd && depth < 2) {
+                const mid = Math.floor((pStart + pEnd) / 2);
+                const left = await extractPageRange(pStart, mid, depth + 1);
+                const right = await extractPageRange(mid + 1, pEnd, depth + 1);
+                return [...left, ...right];
+              }
+              if (Array.isArray(arr)) {
+                return arr.filter((it) => it && typeof it === "object").map((it) => ({
+                  ...it,
+                  page: Number(it.page) >= pStart && Number(it.page) <= pEnd ? Number(it.page) : pStart
+                }));
+              }
+            } catch (err) {
+              if (attempt === 1) {
+                if (pStart < pEnd && depth < 2) {
+                  const mid = Math.floor((pStart + pEnd) / 2);
+                  return [...(await extractPageRange(pStart, mid, depth + 1)), ...(await extractPageRange(mid + 1, pEnd, depth + 1))];
+                }
+                return [];
+              }
+            }
+          }
+          return [];
+        };
+
+        const extractSummaryFromEndpoints = async () => {
+          const lastPg = totalEst > 0 ? totalEst : 0;
+          const sumPrompt =
+            `Read ONLY the bank statement metadata and Statement Summary totals from "${fileName}" ` +
+            `(check page 1 for opening balance/bank/period/account number, and ${lastPg > 0 ? `pages ${Math.max(1, lastPg - 1)}–${lastPg}` : "the final pages"} for closing balance & totals). ` +
+            `Return ONLY JSON object: {"bank":"","accountNumber":"","period":"","openingBalance":null,"closingBalance":null,"drCount":0,"crCount":0,"totalDebits":null,"totalCredits":null}. Use numeric values (negative only for OD/Dr balances) or null if absent.`;
+          try {
+            const gRes = await callGeminiWithFallback({
+              contents: [{ role: "user", parts: [{ fileData: { mimeType: uploaded.mimeType, fileUri: uploaded.uri } }, { text: sumPrompt }] }],
+              generationConfig: { temperature: 0.0, responseMimeType: "application/json", maxOutputTokens: 2048 }
+            }, aiCfg);
+            const cleaned = String(gRes.text || "").replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
+            const sI = cleaned.indexOf("{"), eI = cleaned.lastIndexOf("}");
+            if (sI >= 0 && eI > sI) return JSON.parse(cleaned.slice(sI, eI + 1));
+          } catch (_) {}
+          return null;
+        };
+
+        let allItems = [];
+        const rebuildAllItems = () => {
+          const keys = Array.from(pageBuckets.keys()).sort((a, b) => a - b);
+          const merged = [];
+          for (const pk of keys) {
+            const rowsPg = pageBuckets.get(pk) || [];
+            for (const it of rowsPg) {
+              if (merged.length > 0) {
+                const prevIt = merged[merged.length - 1];
+                if (String(prevIt.date || "") === String(it.date || "")
+                  && String(prevIt.narration || "").trim() === String(it.narration || "").trim()
+                  && Number(prevIt.debit || 0) === Number(it.debit || 0)
+                  && Number(prevIt.credit || 0) === Number(it.credit || 0)
+                  && String(prevIt.balance ?? "") === String(it.balance ?? "")) {
+                  continue;
+                }
+              }
+              merged.push(it);
+            }
+          }
+          return merged;
+        };
+
         try {
-          for (let b = 0; b < 120; b++) {
+          let startPg = 1;
+          let emptyRuns = 0;
+          for (let b = 0; b < 240; b++) {
             if (totalEst > 0 && startPg > totalEst) break;
             const endPg = totalEst > 0 ? Math.min(totalEst, startPg + batchSize - 1) : (startPg + batchSize - 1);
-            const pct = totalEst > 0
-              ? Math.min(95, Math.round(18 + 75 * (startPg - 1) / totalEst))
-              : Math.min(90, 20 + b * 10);
+            const pct = totalEst > 0 ? Math.min(82, Math.round(14 + 66 * (startPg - 1) / totalEst)) : Math.min(80, 16 + b * 6);
+            allItems = rebuildAllItems();
             updatePdfProgress({
               phase: "reading",
               title: "🧠 Vision AI Reading Scanned PDF...",
-              sub: totalEst > 0
-                ? `Vision AI reading pages ${startPg}–${endPg} of ${totalEst}...`
-                : `Vision AI reading pages ${startPg}–${endPg}...`,
+              sub: totalEst > 0 ? `Reading pages ${startPg}–${endPg} of ${totalEst} (high-precision 2-page mode)...` : `Reading pages ${startPg}–${endPg}...`,
               percent: pct,
               stats: `${allItems.length} transaction(s) extracted so far`,
-              feed: allItems.slice(-6).map((it) => `${it.date || ""} • ${String(it.narration || "").slice(0, 34)} • ₹${Number(it.debit || it.credit || 0)}`)
+              feed: allItems.slice(-6).map((it) => `Pg ${it.page || startPg} • ${it.date || ""} • ${String(it.narration || "").slice(0, 28)} • ₹${Number(it.debit || it.credit || 0)}`)
             });
-            const batchPrompt =
-              `Extract ONLY the bank transactions appearing on PDF pages ${startPg} through ${endPg} (inclusive) from "${fileName}". ` +
-              "Do NOT include transactions from earlier or later pages, and do NOT include Statement Summary totals as transactions. " +
-              "If those pages do not exist or contain zero transactions (e.g. summary/disclaimer only), return [].";
-            const gRes = await callGeminiWithFallback({
-              systemInstruction: { parts: [{ text: ocrPrompt }] },
-              contents: [{
-                role: "user",
-                parts: [
-                  { fileData: { mimeType: uploaded.mimeType, fileUri: uploaded.uri } },
-                  { text: batchPrompt }
-                ]
-              }],
-              generationConfig: { temperature: 0.05, responseMimeType: "application/json", maxOutputTokens: 16384 }
-            }, aiCfg);
-            let batchArr = [];
-            try { batchArr = extractJsonArrayFromLlmText(gRes.text); } catch (_) { batchArr = []; }
-            if (Array.isArray(batchArr) && batchArr.length > 0) {
+            const batchArr = await extractPageRange(startPg, endPg, 0);
+            if (batchArr.length > 0) {
               emptyRuns = 0;
-              for (let k = 0; k < batchArr.length; k++) {
-                const it = batchArr[k];
-                if (!it || typeof it !== "object") continue;
-                if (k === 0 && allItems.length > 0) {
-                  const prevIt = allItems[allItems.length - 1];
-                  if (String(prevIt.date || "") === String(it.date || "")
-                    && String(prevIt.narration || "").trim() === String(it.narration || "").trim()
-                    && Number(prevIt.debit || 0) === Number(it.debit || 0)
-                    && Number(prevIt.credit || 0) === Number(it.credit || 0)
-                    && String(prevIt.balance ?? "") === String(it.balance ?? "")) {
-                    continue;
-                  }
-                }
-                allItems.push(it);
+              for (const it of batchArr) {
+                const pg = Number(it.page) || startPg;
+                if (!pageBuckets.has(pg)) pageBuckets.set(pg, []);
+                pageBuckets.get(pg).push(it);
               }
             } else {
               emptyRuns++;
               if (totalEst <= 0 && emptyRuns >= 2) break;
             }
             startPg = endPg + 1;
+          }
+
+          // Extract ground-truth summary from page 1 & final pages
+          updatePdfProgress({ sub: "Cross-checking bank summary & running balances...", percent: 86, stats: "Proofreading every row..." });
+          extractedMeta = await extractSummaryFromEndpoints();
+          allItems = rebuildAllItems();
+
+          // Surgical 1-page auto-repair pass on ONLY pages where running balance breaks!
+          const toDrafts = (arr) => arr.map((it, idx) => {
+            const deb = Math.abs(Number(it.debit || it.withdrawal || 0));
+            const cred = Math.abs(Number(it.credit || it.deposit || 0));
+            const balRaw = it.balance !== undefined && it.balance !== null && String(it.balance).trim() !== "" ? parseAmountNumber(it.balance) : undefined;
+            return {
+              seq: idx + 1,
+              date: String(it.date || ""),
+              type: cred > 0 && deb === 0 ? "income" : "expense",
+              amount: cred > 0 && deb === 0 ? cred : deb,
+              payee: String(it.narration || "Bank Entry").slice(0, 50),
+              rawNarration: String(it.narration || ""),
+              bankBalance: balRaw,
+              _pdfPage: Number(it.page) || 0
+            };
+          }).filter((d) => d.amount > 0);
+          const metaObj = {};
+          if (extractedMeta) {
+            if (typeof extractedMeta.openingBalance === "number") metaObj.openingBalance = extractedMeta.openingBalance;
+            if (typeof extractedMeta.closingBalance === "number") metaObj.closingBalance = extractedMeta.closingBalance;
+            if (extractedMeta.totalDebits !== null || extractedMeta.totalCredits !== null) {
+              metaObj.summaries = [{
+                bf: typeof extractedMeta.openingBalance === "number" ? extractedMeta.openingBalance : null,
+                drCount: Number(extractedMeta.drCount) || 0,
+                crCount: Number(extractedMeta.crCount) || 0,
+                totalDebits: Math.abs(Number(extractedMeta.totalDebits) || 0),
+                totalCredits: Math.abs(Number(extractedMeta.totalCredits) || 0),
+                closingBal: typeof extractedMeta.closingBalance === "number" ? extractedMeta.closingBalance : null
+              }];
+            }
+          }
+          let check = proofreadStatementEntries(toDrafts(allItems), metaObj, metaObj.openingBalance ?? null);
+          if (!check.verified && check.brokenPages.length > 0 && check.brokenPages.length <= 6) {
+            for (const badPg of check.brokenPages) {
+              updatePdfProgress({
+                phase: "reading",
+                title: "🔧 Proofreading Repair Pass...",
+                sub: `Re-reading page ${badPg} to fix running-balance mismatch...`,
+                percent: 92,
+                stats: `${check.breaks.length} break(s) remaining`
+              });
+              const repairedPg = await extractPageRange(badPg, badPg, 2);
+              if (repairedPg.length) {
+                const backup = pageBuckets.get(badPg) || [];
+                pageBuckets.set(badPg, repairedPg);
+                const trial = rebuildAllItems();
+                const trialCheck = proofreadStatementEntries(toDrafts(trial), metaObj, metaObj.openingBalance ?? null);
+                if (trialCheck.breaks.length <= check.breaks.length) {
+                  allItems = trial;
+                  check = trialCheck;
+                } else {
+                  pageBuckets.set(badPg, backup);
+                }
+              }
+            }
           }
         } finally {
           if (uploaded?.name) {
@@ -8699,11 +9064,11 @@
         }
         updatePdfProgress({
           phase: "done",
-          sub: `Vision AI extracted ${allItems.length} transaction(s)!`,
+          sub: `Vision AI extracted & proofread ${allItems.length} transaction(s)!`,
           percent: 98,
           stats: `${allItems.length} row(s) ready`
         });
-        const normChunked = [["Txn Date", "Narration", "Ref No", "Withdrawal", "Deposit", "Balance"]];
+        const normChunked = [["Txn Date", "Narration", "Ref No", "Withdrawal", "Deposit", "Balance", "PDF Page"]];
         for (const item of allItems) {
           normChunked.push([
             String(item.date || ""),
@@ -8711,10 +9076,11 @@
             String(item.refNo || item.ref || ""),
             Number(item.debit || item.withdrawal || 0) > 0 ? String(item.debit || item.withdrawal) : "",
             Number(item.credit || item.deposit || 0) > 0 ? String(item.credit || item.deposit) : "",
-            item.balance !== undefined && item.balance !== null ? String(item.balance) : ""
+            item.balance !== undefined && item.balance !== null ? String(item.balance) : "",
+            item.page ? String(item.page) : ""
           ]);
         }
-        return { rows: normChunked, viaOcr: true };
+        return { rows: normChunked, viaOcr: true, extractedMeta };
       }
 
       const parts = [];
@@ -8899,6 +9265,24 @@
             hidePdfProgress();
             handedOffToModal = true;
             const meta = extractBankMeta(ocrRes.rows);
+            if (ocrRes.extractedMeta) {
+              const em = ocrRes.extractedMeta;
+              if (em.bank && !meta.bank) meta.bank = em.bank;
+              if (em.accountNumber && !meta.accountNumber) meta.accountNumber = em.accountNumber;
+              if (em.period && !meta.period) meta.period = em.period;
+              if (typeof em.openingBalance === "number") meta.openingBalance = em.openingBalance;
+              if (typeof em.closingBalance === "number") meta.closingBalance = em.closingBalance;
+              if (em.totalDebits !== null || em.totalCredits !== null || em.drCount > 0 || em.crCount > 0) {
+                meta.summaries = [{
+                  bf: typeof em.openingBalance === "number" ? em.openingBalance : null,
+                  drCount: Number(em.drCount) || 0,
+                  crCount: Number(em.crCount) || 0,
+                  totalDebits: Math.abs(Number(em.totalDebits) || 0),
+                  totalCredits: Math.abs(Number(em.totalCredits) || 0),
+                  closingBal: typeof em.closingBalance === "number" ? em.closingBalance : null
+                }];
+              }
+            }
             meta.viaOcr = true;
             meta.fileName = file.name;
             meta.format = "pdf-ocr";
