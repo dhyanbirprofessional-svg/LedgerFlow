@@ -45,7 +45,7 @@
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const API_TOKEN = URL_PARAMS.get("token") || "";
   const IS_PREVIEW_PARAM = URL_PARAMS.get("preview") === "1";
-  const APP_VERSION = "1.0.14";
+  const APP_VERSION = "1.0.15";
   const GITHUB_REPO = "dhyanbirprofessional-svg/LedgerFlow";
 
   let isDesktopHost = false;
@@ -2926,11 +2926,11 @@
           : `${fmtShortDate(firstDate)} – ${fmtShortDate(lastDate)}`;
         return `
           <tr class="led-group-row" data-toggle-group="${esc(g.key)}">
-            <td class="text-xs muted" style="white-space:nowrap;">${esc(dateSpan)}</td>
+            <td class="t-date-cell text-xs muted">${esc(dateSpan)}</td>
             <td>
-              <div class="flex-between" style="gap:6px;flex-wrap:wrap;">
+              <div class="flex-between" style="gap:8px;flex-wrap:wrap;align-items:center;">
                 <span><strong>${sidePrefix} ${esc(g.label)}</strong><span class="led-count-badge">${g.items.length}</span></span>
-                <span class="flex-gap" style="gap:4px;">
+                <span class="led-row-actions">
                   ${g.ledgerId ? `<button type="button" class="ledger-chip-btn" data-open-group-led="${esc(g.ledgerId)}" title="Open this separate ledger">${icon} Open</button>` : ""}
                   <button type="button" class="led-expand-btn" data-toggle-group="${esc(g.key)}">${isOpen ? "▾ Hide" : `▸ ${g.items.length > 1 ? "View " + g.items.length : "Details"}`}</button>
                 </span>
@@ -3108,21 +3108,25 @@
           </div>
         </div>` : ""}
 
-      <div class="mb-2">
-        <button type="button" class="btn btn-secondary btn-sm w-full mobile-led-picker-btn" id="toggle-mob-ledgers-btn">
-          ${mobileLedgersOpen ? "▲ Hide Ledgers &amp; Search" : `🔍 Search &amp; Switch Separate Ledgers (${(state.ledgers || []).length})`}
-        </button>
+      <div class="flex-between mb-2" style="flex-wrap:wrap;gap:8px;align-items:center;">
+        <div class="flex-gap" style="flex-wrap:wrap;gap:6px;">
+          <button type="button" class="led-panel-toggle-btn ${mobileLedgersOpen ? "active" : ""}" id="toggle-mob-ledgers-btn" title="Show or hide the searchable Ledger List panel">
+            ${mobileLedgersOpen ? "▲ Hide Ledger List" : `📂 Ledger List (${(state.ledgers || []).length})`}
+          </button>
+          <button type="button" class="btn btn-ghost btn-xs" id="open-dir-tab-link-top">📑 Open All Ledgers Tab &rarr;</button>
+        </div>
+        <span class="text-xs muted">Click <strong>Open</strong> on any row inside the ledger to view that party&rsquo;s individual account</span>
       </div>
 
       <div class="ledger-split-layout">
-        <!-- Searchable All Ledgers Column (Desktop sidebar + toggleable on Mobile) -->
-        <aside class="ledger-line-col desktop-only-panel ${mobileLedgersOpen ? "mobile-open" : ""}">
+        <!-- Collapsible Searchable Ledger List Tab Panel (hidden by default for full-width Master Ledger!) -->
+        <aside class="ledger-line-col ${mobileLedgersOpen ? "panel-open" : ""}">
           <div class="ledger-line-col-head">
-            <div class="flex-between" style="gap:6px;">
-              <strong class="text-sm">All Ledgers (${(state.ledgers || []).length})</strong>
+            <div class="flex-between" style="gap:6px;flex-wrap:wrap;">
+              <strong class="text-sm">Ledger List (${(state.ledgers || []).length})</strong>
               <div class="flex-gap">
                 <button type="button" class="btn btn-primary btn-xs" id="side-new-led-btn">+ Add</button>
-                <button type="button" class="link-btn text-xs" id="open-dir-tab-link">List &rarr;</button>
+                <button type="button" class="link-btn text-xs" id="open-dir-tab-link">Full All Ledgers Tab &rarr;</button>
               </div>
             </div>
             <input id="led-line-search" type="search" placeholder="Search ledger / alias..." value="${esc(ledgerLineSearch)}" style="padding:6px 9px;font-size:12.5px;" />
@@ -3238,6 +3242,8 @@
     });
     const mobLedBtn = document.getElementById("toggle-mob-ledgers-btn");
     if (mobLedBtn) mobLedBtn.onclick = () => { mobileLedgersOpen = !mobileLedgersOpen; renderLedgersView(root); };
+    const topDirTabBtn = document.getElementById("open-dir-tab-link-top");
+    if (topDirTabBtn) topDirTabBtn.onclick = () => switchView("all_ledgers");
     const sideNewLedBtn = document.getElementById("side-new-led-btn");
     if (sideNewLedBtn) sideNewLedBtn.onclick = () => openLedgerModal();
 

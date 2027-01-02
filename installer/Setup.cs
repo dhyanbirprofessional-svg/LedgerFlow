@@ -271,7 +271,7 @@ namespace LedgerFlowSetup {
         private bool installDone = false;
 
         public SetupForm() {
-            Text = "LedgerFlow Setup — v1.0.0";
+            Text = "LedgerFlow Setup — v1.0.15";
             ClientSize = new Size(560, 420);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
