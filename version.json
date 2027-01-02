@@ -1,7 +1,7 @@
 {
-    "version":  "1.0.13",
+    "version":  "1.0.14",
     "repo":  "dhyanbirprofessional-svg/LedgerFlow",
-    "notes":  "Release v1.0.13: Simplify navigation (removed Budgets, Recurring Bills, Goals & IOUs) & Home shortcuts, overhaul Ledgers with Master Bank Ledger + Banks Summary + Search + Complete Ledger Creation/Transaction Linker + Safe Same-Name Reassignment, train AI on user separate ledgers, apply Nature Green & Orange theme on PC + Android, and upgrade Android PackageInstaller update reliability.",
+    "notes":  "Release v1.0.14: Consolidated accounting Master Bank Ledger (1 line per ledger + expandable entries + optional Sundry UPI roll-up + Consolidated/Detailed toggle), dedicated All Ledgers sidebar option (while keeping Ledger List View), Smart Consolidate \u0026 Repair + trained AI ledger matching (fixes KUMAR A / ATM SERVICE BRANCH false merges, truncated vendors like B P OIL MILLS L \u0026 JALAN FOOD PROD, blank bank charges/interest/suppliers, and business receipt categories), 3-sheet accounting Excel export (Ledger + All Ledgers + Detailed Entries), and original keystore APK signing.",
     "windowsAsset":  "LedgerFlow-Setup.exe",
     "androidAsset":  "LedgerFlow.apk",
     "releaseUrl":  "https://github.com/dhyanbirprofessional-svg/LedgerFlow/releases/latest"

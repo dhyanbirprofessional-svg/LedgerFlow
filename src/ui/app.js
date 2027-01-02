@@ -29,8 +29,12 @@
     { id: "travel", name: "Travel", icon: "✈️", color: "#3b82f6", type: "expense", costNature: "variable" },
     { id: "entertainment", name: "Entertainment", icon: "🎬", color: "#f43f5e", type: "expense", costNature: "variable" },
     { id: "education", name: "Education & Books", icon: "📚", color: "#06b6d4", type: "expense", costNature: "variable" },
+    { id: "vendor_payment", name: "Purchases & Suppliers", icon: "🏭", color: "#c2410c", type: "expense", costNature: "variable" },
+    { id: "insurance", name: "Insurance", icon: "🛡️", color: "#0f766e", type: "expense", costNature: "fixed" },
+    { id: "bank_interest", name: "Interest Paid / OD Interest", icon: "📉", color: "#b91c1c", type: "expense", costNature: "fixed" },
     { id: "personal_transfer", name: "People & Transfers Out", icon: "🤝", color: "#a855f7", type: "expense", costNature: "variable" },
     { id: "other_exp", name: "Other Expense", icon: "📦", color: "#64748b", type: "expense", costNature: "variable" },
+    { id: "business_receipts", name: "Sales & Business Receipts", icon: "💰", color: "#16a34a", type: "income" },
     { id: "salary", name: "Salary & Payroll", icon: "💼", color: "#10b981", type: "income" },
     { id: "freelance", name: "Freelance & Consulting", icon: "💻", color: "#4f46e5", type: "income" },
     { id: "investments", name: "Dividends & Interest", icon: "📈", color: "#0ea5e9", type: "income" },
@@ -41,7 +45,7 @@
   const URL_PARAMS = new URLSearchParams(window.location.search);
   const API_TOKEN = URL_PARAMS.get("token") || "";
   const IS_PREVIEW_PARAM = URL_PARAMS.get("preview") === "1";
-  const APP_VERSION = "1.0.13";
+  const APP_VERSION = "1.0.14";
   const GITHUB_REPO = "dhyanbirprofessional-svg/LedgerFlow";
 
   let isDesktopHost = false;
@@ -62,6 +66,9 @@
   let ledgerTxSearch = "";
   let ledgerDirSearch = "";
   let ledgerDirType = "all";
+  let ledgerDisplayMode = "consolidated"; // "consolidated" | "detailed"
+  let groupSingleUpiReceipts = false;
+  let expandedLedgerGroups = new Set();
   let drawingsExpanded = false;
   let mobileLedgersOpen = false;
   let audioCtxInstance = null;
@@ -801,7 +808,7 @@
       const s = new Date(customPeriodStart + "T00:00:00");
       const e = new Date(customPeriodEnd + "T23:59:59.999");
       if (!isNaN(s) && !isNaN(e)) {
-        const lbl = `${s.toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} – ${e.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" })}`;
+        const lbl = `${s.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" })} – ${e.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" })}`;
         return { start: s, end: e, label: lbl };
       }
     }
@@ -828,17 +835,208 @@
 
   const PARTY_STOPWORDS = new Set([
     "bank", "cash", "self", "upi", "imps", "neft", "rtgs", "mmt", "p2a", "p2p", "p2m",
-    "transfer", "payment", "entry", "debit", "credit", "reversal", "refund", "interest",
-    "charges", "charge", "fees", "fee", "clearing", "cheque", "mandate", "autopay",
-    "hdfc", "sbin", "icic", "utib", "punb", "kkbk", "yesb", "barb", "cnrb", "idfb", "indb",
-    "india", "limited", "private", "associates", "account", "online", "mobile", "branch"
+    "transfer", "payment", "paymen", "paid", "pai", "entry", "debit", "credit", "reversal", "refund", "interest",
+    "charges", "charge", "charg", "chgs", "fees", "fee", "clearing", "cheque", "mandate", "autopay",
+    "hdfc", "sbin", "icic", "utib", "punb", "kkbk", "yesb", "barb", "cnrb", "idfb", "indb", "idib", "bkid", "hdcc",
+    "india", "limited", "ltd", "private", "pvt", "associates", "account", "online", "mobile", "branch", "bran", "bra", "nch",
+    "service", "atm", "centre", "inw", "clg", "clginwpr", "chqno", "txn", "amt", "oth", "trf", "nb",
+    "commission", "keeping", "processing", "issue", "micr", "sms", "nesl",
+    "mr", "mrs", "ms", "shri", "smt", "dr", "miss", "do", "so", "wo", "and", "for", "from", "the",
+    "kumar", "kumari", "singh", "devi", "prasad", "sharma", "verma", "yadav", "sinha", "mishra",
+    "pandey", "roy", "gupta", "patel", "das", "jha", "thakur", "mahto", "mahato", "rajak", "sahu",
+    "oraon", "tirkey", "kerketta", "shaikh", "saikh", "ansari", "khan", "begum", "khatoon", "sk", "md",
+    "bill", "dues", "jan", "feb", "mar", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "sep", "sept", "oct", "nov", "dec",
+    "na", "nil", "yes", "ok", "pos", "wdl", "dep", "tfr"
   ]);
 
-  function cleanPersonTokens(str) {
+  const LEDGER_TYPE_LABELS = {
+    person: "Personal / Party",
+    vendor: "Vendor / Supplier",
+    expense_head: "Expense Head",
+    income_head: "Income Head",
+    drawings: "Drawings",
+    capital: "Capital / Owner",
+    loan: "Loan / OD / Borrowing",
+    tax: "Tax / Statutory",
+    other: "Other Separate"
+  };
+
+  function getLedgerTypeIcon(l) {
+    if (!l) return "👤";
+    if (l.type === "drawings") return "💸";
+    if (l.type === "vendor") return "🏭";
+    if (l.type === "expense_head") return "🧾";
+    if (l.type === "income_head") return "💰";
+    if (l.type === "capital") return "🏛️";
+    if (l.type === "loan") return "🏦";
+    return (l.protectedFromDrawings || l.isUserCreated) ? "🔒" : "👤";
+  }
+
+  function stripBankBoilerplate(str) {
     return String(str || "")
+      .replace(/\/?\s*BRANCH\s*:\s*[^,\n]+/gi, " ")
+      .replace(/ATM\s+SERVICE\s+BRA\s*N?\s*CH(?:\s*\([^)]*\))?/gi, " ")
+      .replace(/SERVICE\s+BRANCH(?:\s*\([^)]*\))?/gi, " ")
+      .replace(/\bClgInwPr\s*:\s*/gi, " ")
+      .replace(/,?\s*ChqNo\s*:\s*\d+/gi, " ")
+      .replace(/\s*\/\s*TRF\s*\/?\s*BRA\w*/gi, " ")
+      .replace(/\s*\/\s*(?:Oth|Nb|\d{2})\s*$/i, " ")
+      .replace(/\bTxn\s+Amt\.?\s*[\d,.]+\s*Charg\w*/gi, " ")
+      .replace(/\bXXXXX\d+\b/gi, " ")
+      .replace(/\b[A-Z]{4}0[A-Z0-9]{6}\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function isToxicOrBoilerplateLedgerName(name) {
+    const raw = String(name || "").trim();
+    if (!raw || raw.length < 2) return true;
+    const lower = raw.toLowerCase().replace(/\s+/g, " ");
+    if (/^(na|n\/a|nil|none|null|unknown|bank entry|bank debit|bank credit|yesb\s*ank|upi reversal)$/i.test(lower)) return true;
+    if (/atm\s*service|service\s*branch|bra\s*n\s*ch|clginwpr|^branch\s*:|^centre\s*$/i.test(lower)) return true;
+    // Catch single-word generic surname/first-name fragments like "KUMAR A" or "SINGH K"
+    const parts = lower.replace(/[^a-z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
+    const meaningful = parts.filter((w) => w.length >= 2 && !PARTY_STOPWORDS.has(w));
+    if (meaningful.length === 0 && !/(debit interest|bank charges|commission charges|processing fee|account keeping|sms|micr|nesl|drawings)/.test(lower)) {
+      return true;
+    }
+    return false;
+  }
+
+  function compactCanonicalKey(str) {
+    return stripBankBoilerplate(str)
+      .toLowerCase()
+      .replace(/^(?:to|by)\s+/i, "")
+      .replace(/^centre\s+(?:inw_clg\s*:\s*)?/i, "")
+      .replace(/^transfer\s+to\s+\d+\s*[\/ ]*/i, "")
+      .replace(/\b(?:mr|mrs|ms|shri|smt|dr|miss|m\/s|messrs)\.?\s*/gi, "")
+      .replace(/\b(?:s\s*\/?\s*o|d\s*\/?\s*o|w\s*\/?\s*o)\b.*$/gi, "")
+      .replace(/\b(?:limited|ltd|private|pvt)\b/gi, "")
+      .replace(/[^a-z0-9]+/g, "")
+      .trim();
+  }
+
+  function titleCaseParty(str) {
+    const s = String(str || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    // Keep acronyms/short initials nicely formatted
+    return s.split(" ").map((w) => {
+      if (/^(?:hdfc|icici|sbi|upi|imps|neft|rtgs|od|cc|emi|sip|tds|gst|lic|ms|bp|b\.p\.?|micr|sms|nesl|amc|ach|p\.?l\.?|llp)$/i.test(w)) {
+        return w.toUpperCase().replace(/^NESL$/, "NeSL").replace(/^MS$/, "MS");
+      }
+      if (/^[a-z]\/[a-z]$/i.test(w)) return w.charAt(0).toUpperCase() + "/" + w.charAt(2).toLowerCase();
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    }).join(" ");
+  }
+
+  const KNOWN_TRUNCATION_FIXES = [
+    [/\bb\s*p\s*oil\s*mills\s*l(?:imited|td)?\b/i, "B P Oil Mills Limited"],
+    [/\bjalan\s*food\s*prod(?:ucts)?\b/i, "Jalan Food Products"],
+    [/\bjalan\s*flour\s*mil(?:ls)?\b/i, "Jalan Flour Mills"],
+    [/\bswadeshi\s*produc(?:t\s*agency)?\b/i, "Swadeshi Product Agency"],
+    [/\bharsh\s*enterpris(?:es)?\b/i, "Harsh Enterprises"],
+    [/\bprasad\s*industri(?:es)?\b/i, "Prasad Industries"],
+    [/\be\s*solution\s*technolog(?:ies)?\b/i, "E Solution Technologies"],
+    [/\bshree\s*narayan\s*bhanda(?:r)?\b/i, "Shree Narayan Bhandar"],
+    [/\bcholamandalam\s+ms\s+general\s+insurance.*$/i, "Cholamandalam MS General Insurance"],
+    [/\bpremsons\s+motor(?:s)?\b/i, "Premsons Motor"],
+    [/\bm\/s\s*rishabh\s*roy\b/i, "M/s Rishabh Roy"],
+    [/\branchi\s*harmu\s*colony\b/i, "Ranchi Harmu Colony"],
+    [/\bmumbai\s*fort\b/i, "Mumbai Fort Transfer"]
+  ];
+
+  function isSafeTruncatedPrefixMatch(aName, bName) {
+    const aNorm = compactCanonicalKey(aName);
+    const bNorm = compactCanonicalKey(bName);
+    if (!aNorm || !bNorm || aNorm === bNorm) return aNorm === bNorm && aNorm.length >= 4;
+    const shorter = aNorm.length <= bNorm.length ? aNorm : bNorm;
+    const longer = aNorm.length <= bNorm.length ? bNorm : aNorm;
+    if (shorter.length < 11) return false;
+    if (!longer.startsWith(shorter)) return false;
+    // Must cover at least 65% of the longer name, and shorter name must have >= 2 words (or >= 13 chars)
+    const shorterWords = stripBankBoilerplate(aName.length <= bName.length ? aName : bName)
+      .replace(/[^a-z0-9]+/gi, " ").trim().split(/\s+/).filter((w) => w.length >= 2);
+    if (shorterWords.length < 2 && shorter.length < 13) return false;
+    // Guard against matching distinct person names like "amitkumar" vs "amitkumarpal"
+    const tail = longer.slice(shorter.length);
+    const personSuffixRe = /^(kumar|kumari|singh|pal|ray|roy|pandey|mishra|sharma|verma|yadav|sinha|gupta|jha|thakur|devi|das|mahato|mahto|rajak|prasad|patel|rao|shah|rana|pathak|tiwary|tiwari|chaudhary|choudhary|sahay|dubey|srivastava|srivastva|agarwal|bansal|soni|jain|khan|sk|shaikh|saikh|ansari)$/;
+    if (personSuffixRe.test(tail)) return false;
+    return shorter.length / longer.length >= 0.62;
+  }
+
+  function detectAccountingHeadForTx(tx, rawNarration = "") {
+    const hay = stripBankBoilerplate(`${tx.payee || ""} ${rawNarration || ""} ${tx.notes || ""}`).toLowerCase();
+    if (tx.type === "expense") {
+      if (/\b(debit\s+interest|od\s+interest|interest\s+debit|int\.?\s*chg|penal\s+interest)\b/.test(hay)) {
+        return { name: "Debit Interest", type: "expense_head", category: "bank_interest", costNature: "fixed" };
+      }
+      if (/(?:^|[^a-z])(commission\s+charges?|comm\.?\s*chg|sms[_\s]*ch(?:gs?|rg)|account\s+keeping\s+charges?|folio\s+chg|nesl\s+charges?|processing\s+fee|issue\s+of\s+micr|micr\s+ch|cheque\s+book\s+ch|amc|atmcard\s*amc|atm\s*ann\.?\s*chrg|ach\s+charges?|bank\s+charges?|service\s+charges?|gst\s+on|stamp\s+duty|penalty\s+chg|min\.?\s*bal\.?\s*chg)(?:[^a-z]|$)/.test(hay)) {
+        return { name: "Bank Charges & Commission", type: "expense_head", category: "bank_fees", costNature: "fixed" };
+      }
+    }
+    if (tx.type === "income") {
+      if (/\b(interest\s+credit|int\.?\s*pd|credit\s+interest|sb\s+interest)\b/.test(hay)) {
+        return { name: "Bank Interest Income", type: "income_head", category: "investments" };
+      }
+    }
+    return null;
+  }
+
+  function extractCanonicalPartyOrHead(rawPayee, rawNarration = "", txType = "expense") {
+    let s = stripBankBoilerplate(rawPayee || "");
+    // Strip leading wrappers like "CENTRE INW_CLG :", "CENTRE HDFC0000001/RINKY AGARWAL/...", "O RAMNANDAN/..."
+    s = s.replace(/^CENTRE\s+INW_CLG\s*:\s*/i, "");
+    const centreSlashM = s.match(/^(?:CENTRE\s+)?(?:[A-Z]{4}0[A-Z0-9]{6}\/)([^/]+)/i);
+    if (centreSlashM) s = centreSlashM[1].trim();
+    const oSlashM = s.match(/^O\s+([A-Z][A-Z\s.]{2,})\/([^/]+)/i);
+    if (oSlashM) {
+      const p1 = oSlashM[1].trim();
+      const p2 = oSlashM[2].trim();
+      s = p2.length >= 4 && !/^\d|^XXX/i.test(p2) ? p2 : p1;
+    }
+    // Extract beneficiary from "TRANSFER TO 97158051499 Shree Narayan Bhanda /05"
+    const trfM = s.match(/^TRANSFER\s+TO\s+\d+\s*[\/ ]*\s*(.+)$/i);
+    if (trfM) {
+      let tail = trfM[1].replace(/\/?\b(?:TRF|BRA|BRANCH|Oth|Nb|\d{2})\b.*$/i, "").trim();
+      // Account-only transfer like "050200004345315/HDFC"
+      const acctOnlyM = tail.match(/^(\d{6,})(?:\/([A-Z]{3,}))?/i);
+      if (acctOnlyM) {
+        const last5 = acctOnlyM[1].slice(-5);
+        const bk = acctOnlyM[2] ? acctOnlyM[2].toUpperCase() : "Bank";
+        return { name: `Bank Transfer A/c ••${last5} (${bk})`, type: "vendor", isAcctOnly: true };
+      }
+      if (/txn\s*amt/i.test(tail)) {
+        const srcAcctM = s.match(/^TRANSFER\s+TO\s+(\d{6,})/i);
+        return { name: srcAcctM ? `Bank Transfer A/c ••${srcAcctM[1].slice(-5)}` : "Bank Transfer", type: "vendor", isAcctOnly: true };
+      }
+      if (tail) s = tail;
+    }
+    // Strip trailing "/TRANSFER TO 2" or "/TRANSFER FRO"
+    s = s.replace(/\s*\/\s*TRANSFER\s*(?:TO|FRO\w*).*$/i, "").trim();
+    // Apply known truncation cleanups
+    for (const [re, fixed] of KNOWN_TRUNCATION_FIXES) {
+      if (re.test(s)) return { name: fixed, type: /insurance|oil|food|flour|agency|enterpris|industri|technolog|bhanda|motor|rishabh/i.test(fixed) ? "vendor" : "person" };
+    }
+    // Fix joined camel/caps names like "MrAdityaPrakash" -> "Aditya Prakash" (while preserving acronyms like NeSL, ePay)
+    const hasNeSL = /\bnesl\b/i.test(s);
+    if (hasNeSL) s = s.replace(/\bnesl\b/gi, "__NESL__");
+    s = s.replace(/^(Mr|Mrs|Ms|Shri|Smt|Dr)(?=[A-Z])/i, "$1 ");
+    s = s.replace(/([a-z])([A-Z])/g, "$1 $2");
+    if (hasNeSL) s = s.replace(/__NESL__/g, "NeSL");
+    s = s.replace(/\s+/g, " ").trim();
+
+    // Detect Vendor / Company vs Person
+    const isVendor = /\b(limited|ltd|pvt|private|llp|mills?|foods?|products?|agency|agencies|enterprises?|industries|industrial|traders?|trading|stores?|mart|motors?|insurance|technologies|technolog|tech|solutions?|sol\s+p\s+l|fintech|sales|bhandar|electrica|electronics|pharma|hospital|clinic|colony|company|co\.|corp|m\/s)\b/i.test(s);
+    const cleanedDisplay = s === s.toUpperCase() ? titleCaseParty(s) : s;
+    return { name: cleanedDisplay, type: isVendor ? "vendor" : (txType === "income" ? "person" : "person") };
+  }
+
+  function cleanPersonTokens(str) {
+    return stripBankBoilerplate(str)
       .toLowerCase()
       .replace(/\b[a-z]{4}0[a-z0-9]{6}\b/gi, " ")
       .replace(/\b(mr|mrs|ms|shri|smt|dr|miss)\b\.?/gi, " ")
+      .replace(/\b(s\/o|d\/o|w\/o)\b.*$/gi, " ")
       .replace(/\b\d{4,}\b/g, " ")
       .replace(/[^a-z0-9]+/g, " ")
       .trim()
@@ -848,18 +1046,23 @@
 
   function buildLedgerMatchCache() {
     const byNorm = new Map();
-    const list = (state.ledgers || []).filter((l) => l && l.type !== "drawings");
+    const byCompact = new Map();
+    const list = (state.ledgers || []).filter((l) => l && l.type !== "drawings" && !isToxicOrBoilerplateLedgerName(l.name));
     for (const l of list) {
       const ln = normalizePayeeKey(l.name);
+      const lc = compactCanonicalKey(l.name);
       if (ln && !byNorm.has(ln)) byNorm.set(ln, l);
+      if (lc && lc.length >= 4 && !byCompact.has(lc)) byCompact.set(lc, l);
       if (Array.isArray(l.aliases)) {
         for (const a of l.aliases) {
           const an = normalizePayeeKey(a);
+          const ac = compactCanonicalKey(a);
           if (an && !byNorm.has(an)) byNorm.set(an, l);
+          if (ac && ac.length >= 4 && !byCompact.has(ac)) byCompact.set(ac, l);
         }
       }
     }
-    return { list, byNorm };
+    return { list, byNorm, byCompact };
   }
 
   /**
@@ -867,8 +1070,8 @@
    */
   function buildSeparateLedgersAiContext() {
     return (state.ledgers || [])
-      .filter((l) => l && (l.type !== "drawings" || l.isUserCreated || l.protectedFromDrawings || (l.aliases && l.aliases.length)))
-      .slice(0, 60)
+      .filter((l) => l && !isToxicOrBoilerplateLedgerName(l.name) && (l.type !== "drawings" || l.isUserCreated || l.protectedFromDrawings || (l.aliases && l.aliases.length)))
+      .slice(0, 120)
       .map((l) => ({
         id: l.id,
         name: l.name,
@@ -879,22 +1082,37 @@
   }
 
   function findBestMatchingLedger(tx, rawNarration = "", ledgerCache = null) {
-    const ledgers = ledgerCache ? ledgerCache.list : (state.ledgers || []).filter((l) => l && l.type !== "drawings");
+    const ledgers = ledgerCache
+      ? ledgerCache.list
+      : (state.ledgers || []).filter((l) => l && l.type !== "drawings" && !isToxicOrBoilerplateLedgerName(l.name));
     if (!ledgers.length) return null;
 
-    const fullText = `${tx.payee || ""} ${rawNarration || ""} ${tx.notes || ""} ${tx.refId || ""}`;
+    // Strip bank boilerplate footers (/BRANCH : ATM SERVICE BRANCH, ClgInwPr:, ChqNo:) BEFORE matching!
+    const cleanPayee = stripBankBoilerplate(tx.payee || "");
+    const cleanNar = stripBankBoilerplate(`${rawNarration || ""} ${tx.notes || ""}`);
+    const fullText = `${cleanPayee} ${cleanNar}`;
     const fullLower = fullText.toLowerCase();
     const normFull = " " + fullLower.replace(/[^a-z0-9]+/g, " ").trim() + " ";
-    const pNorm = normalizePayeeKey(tx.payee);
+    const pNorm = normalizePayeeKey(cleanPayee);
+    const pCompact = compactCanonicalKey(cleanPayee);
+    const pInfo = extractCanonicalPartyOrHead(cleanPayee, cleanNar, tx.type);
+    const pCanonCompact = compactCanonicalKey(pInfo.name);
 
-    // 0. Highest priority: explicit user-defined aliases / account numbers / VPA substrings inside raw narration
+    // 0. Highest priority: explicit user-defined aliases / account numbers / VPA substrings inside CLEANED narration
+    // (Account numbers & VPAs match via substring; plain name aliases require exact canonical match so "Amit Kumar" never swallows "Amit Kumar Pal"!)
     let bestAlias = null;
     let bestAliasLen = 0;
     for (const l of ledgers) {
       if (!Array.isArray(l.aliases) || !l.aliases.length) continue;
       for (const al of l.aliases) {
-        const rawAl = String(al || "").trim().toLowerCase();
-        if (rawAl.length >= 3 && fullLower.includes(rawAl)) {
+        const rawAl = stripBankBoilerplate(al).toLowerCase();
+        if (rawAl.length < 3 || PARTY_STOPWORDS.has(rawAl)) continue;
+        const isTokenId = /[@\d]/.test(rawAl);
+        const alComp = compactCanonicalKey(rawAl);
+        const hit = isTokenId
+          ? fullLower.includes(rawAl)
+          : ((alComp && alComp.length >= 4 && (pCompact === alComp || pCanonCompact === alComp)) || (pNorm && normalizePayeeKey(rawAl) === pNorm));
+        if (hit) {
           const scoreLen = rawAl.length + ((l.isUserCreated || l.protectedFromDrawings) ? 20 : 0);
           if (scoreLen > bestAliasLen) {
             bestAliasLen = scoreLen;
@@ -905,48 +1123,71 @@
     }
     if (bestAlias) return bestAlias;
 
-    if (ledgerCache && pNorm && ledgerCache.byNorm.has(pNorm)) {
-      return ledgerCache.byNorm.get(pNorm);
-    }
-
-    const txTokens = new Set(cleanPersonTokens(fullText));
-
-    // 1. Exact normalized name or alias match on payee
-    if (!ledgerCache) {
+    // 1. Exact normalized or compact canonical match (handles Mr/Mrs/Ms, spacing glitches like SHREERAMPRASAD, & truncation fixes)
+    if (ledgerCache) {
+      if (pNorm && ledgerCache.byNorm.has(pNorm)) return ledgerCache.byNorm.get(pNorm);
+      if (pCompact && ledgerCache.byCompact.has(pCompact)) return ledgerCache.byCompact.get(pCompact);
+      if (pCanonCompact && ledgerCache.byCompact.has(pCanonCompact)) return ledgerCache.byCompact.get(pCanonCompact);
+    } else {
       for (const l of ledgers) {
         const lNorm = normalizePayeeKey(l.name);
-        if (pNorm && lNorm && pNorm === lNorm) return l;
-        if (Array.isArray(l.aliases) && l.aliases.some((a) => normalizePayeeKey(a) === pNorm)) return l;
+        const lComp = compactCanonicalKey(l.name);
+        if ((pNorm && lNorm && pNorm === lNorm) || (pCompact && lComp && pCompact === lComp) || (pCanonCompact && lComp && pCanonCompact === lComp)) return l;
+        if (Array.isArray(l.aliases) && l.aliases.some((a) => {
+          const an = normalizePayeeKey(a); const ac = compactCanonicalKey(a);
+          return (pNorm && an === pNorm) || (pCompact && ac === pCompact);
+        })) return l;
       }
     }
 
-    // 2. Whole-phrase or multi-token match inside full narration (catches IMPS/NEFT/UPI variants)
+    // 2. Whole-phrase match, safe truncated company/vendor prefix match, or FULL multi-token match
+    // (NEVER match single generic tokens like "kumar" -> "KUMAR A"!)
+    const payeeTokens = new Set(cleanPersonTokens(pInfo.name || cleanPayee));
+    const narTokens = new Set(cleanPersonTokens(fullText));
     let best = null;
     let bestScore = 0;
+
     for (const l of ledgers) {
       const lNorm = normalizePayeeKey(l.name);
       const lTokens = cleanPersonTokens(l.name);
       let score = 0;
 
-      if (lNorm.length >= 4 && !PARTY_STOPWORDS.has(lNorm) && normFull.includes(" " + lNorm + " ")) {
-        score = 100 + lNorm.length;
-      } else if (Array.isArray(l.aliases)) {
+      // Exact full name phrase inside cleaned narration (min 5 chars and at least 2 words OR non-stopword 6+ chars)
+      const lWords = lNorm.split(/\s+/).filter(Boolean);
+      const isDistinctPhrase = lNorm.length >= 5 && (lWords.length >= 2 || (!PARTY_STOPWORDS.has(lNorm) && lNorm.length >= 6));
+      if (isDistinctPhrase && normFull.includes(" " + lNorm + " ")) {
+        // Guard against "AMIT KUMAR" swallowing "AMIT KUMAR PAL" or "AMIT KUMAR RAY"
+        const pWords = pNorm.split(/\s+/).filter(Boolean);
+        if (pWords.length <= lWords.length || pWords.length === 0 || !lNorm.startsWith(pWords[0]) || pWords.length - lWords.length === 0) {
+          score = 100 + lNorm.length;
+        }
+      }
+
+      // Safe truncated vendor/company prefix match (e.g. "B P OIL MILLS L" <-> "B P OIL MILLS LIMITED")
+      if (score === 0 && (isSafeTruncatedPrefixMatch(pInfo.name, l.name) || isSafeTruncatedPrefixMatch(cleanPayee, l.name))) {
+        score = 92 + Math.min(compactCanonicalKey(l.name).length, 30);
+      }
+
+      // Alias phrase match inside cleaned narration (only for identifier aliases containing @ or digits, or exact multi-word non-prefix match)
+      if (score === 0 && Array.isArray(l.aliases)) {
         for (const al of l.aliases) {
           const alNorm = normalizePayeeKey(al);
-          if (alNorm.length >= 3 && normFull.includes(" " + alNorm + " ")) {
-            score = Math.max(score, 110 + alNorm.length);
+          if (alNorm.length >= 4 && !PARTY_STOPWORDS.has(alNorm)) {
+            if (pNorm === alNorm) score = Math.max(score, 115 + alNorm.length);
+            else if (/[@\d]/.test(String(al)) && normFull.includes(" " + alNorm + " ")) score = Math.max(score, 110 + alNorm.length);
           }
         }
       }
 
-      if (score === 0 && lTokens.length >= 2 && txTokens.size >= 2) {
-        const matchedCount = lTokens.filter((tok) => txTokens.has(tok)).length;
-        if (matchedCount === lTokens.length || (matchedCount >= 2 && matchedCount / lTokens.length >= 0.75)) {
-          score = 70 + matchedCount * 10;
+      // Full multi-token match (must match ALL distinctive tokens in the ledger name, AND >= 2 tokens)
+      if (score === 0 && lTokens.length >= 2) {
+        const useSet = payeeTokens.size >= 2 ? payeeTokens : narTokens;
+        if (useSet.size >= 2) {
+          const matchedCount = lTokens.filter((tok) => useSet.has(tok)).length;
+          if (matchedCount === lTokens.length) {
+            score = 75 + matchedCount * 10;
+          }
         }
-      } else if (score === 0 && lTokens.length === 1 && lTokens[0].length >= 5 && txTokens.has(lTokens[0])) {
-        // Single distinctive first/last name token (5+ chars, not a stopword)
-        score = 55 + lTokens[0].length;
       }
 
       if (score > 0 && (l.isUserCreated || l.protectedFromDrawings)) score += 10;
@@ -959,59 +1200,90 @@
   }
 
   function findOrCreateLedger(name, type = "person", ledgerCache = null) {
-    const cleanName = String(name || "").trim();
-    if (!cleanName) return null;
+    const cleanName = String(name || "").replace(/\s+/g, " ").trim();
+    if (!cleanName || isToxicOrBoilerplateLedgerName(cleanName)) return null;
     const norm = normalizePayeeKey(cleanName);
+    const comp = compactCanonicalKey(cleanName);
     if (!state.ledgers) state.ledgers = [];
-    if (ledgerCache && norm && ledgerCache.byNorm.has(norm)) {
-      return ledgerCache.byNorm.get(norm);
+    if (ledgerCache) {
+      if (norm && ledgerCache.byNorm.has(norm)) return ledgerCache.byNorm.get(norm);
+      if (comp && ledgerCache.byCompact && ledgerCache.byCompact.has(comp)) return ledgerCache.byCompact.get(comp);
     }
     const existing = state.ledgers.find((l) =>
       l.name.toLowerCase() === cleanName.toLowerCase()
       || (norm && normalizePayeeKey(l.name) === norm)
-      || (Array.isArray(l.aliases) && l.aliases.some((a) => normalizePayeeKey(a) === norm))
+      || (comp && comp.length >= 4 && compactCanonicalKey(l.name) === comp)
+      || (Array.isArray(l.aliases) && l.aliases.some((a) => normalizePayeeKey(a) === norm || (comp && comp.length >= 4 && compactCanonicalKey(a) === comp)))
+      || isSafeTruncatedPrefixMatch(cleanName, l.name)
     );
-    if (existing) return existing;
-    const palette = ["#4f46e5", "#10b981", "#0ea5e9", "#ec4899", "#8b5cf6", "#14b8a6", "#f97316"];
-    const color = type === "drawings" ? "#f59e0b" : palette[state.ledgers.length % palette.length];
+    if (existing) {
+      // Upgrade existing truncated name to the longer cleaner spelling automatically!
+      if (!existing.isUserCreated && cleanName.length > existing.name.length && isSafeTruncatedPrefixMatch(existing.name, cleanName)) {
+        if (!Array.isArray(existing.aliases)) existing.aliases = [];
+        if (!existing.aliases.some((a) => a.toLowerCase() === existing.name.toLowerCase())) existing.aliases.push(existing.name);
+        existing.name = cleanName;
+      }
+      return existing;
+    }
+    const palette = ["#15803d", "#0d9488", "#ea580c", "#d97706", "#16a34a", "#c2410c", "#0f766e", "#65a30d"];
+    const color = type === "drawings" ? "#d97706" : type === "expense_head" ? "#b91c1c" : type === "income_head" ? "#16a34a" : palette[state.ledgers.length % palette.length];
     const led = {
       id: uid("led"),
       name: cleanName,
       type: type || "person",
       aliases: [],
       color,
-      notes: "Auto-created from bank narration"
+      notes: "Auto-created from bank statement"
     };
     state.ledgers.push(led);
     if (ledgerCache) {
       ledgerCache.list.push(led);
       if (norm && !ledgerCache.byNorm.has(norm)) ledgerCache.byNorm.set(norm, led);
+      if (comp && comp.length >= 4 && ledgerCache.byCompact && !ledgerCache.byCompact.has(comp)) ledgerCache.byCompact.set(comp, led);
     }
     return led;
   }
 
   function autoAssignLedgerForTx(tx, rawNarration = "", createMissing = true, ledgerCache = null) {
     if (!tx || tx.type === "transfer") return tx;
-    if (tx.manualLedgerLock) return tx;
-    if (tx.ledgerId && getLedger(tx.ledgerId)) return tx;
+    if (tx.manualLedgerLock && tx.ledgerId && getLedger(tx.ledgerId)) return tx;
+    const existingAssigned = tx.ledgerId ? getLedger(tx.ledgerId) : null;
+    if (existingAssigned && !isToxicOrBoilerplateLedgerName(existingAssigned.name)) return tx;
+
+    const cleanNar = stripBankBoilerplate(rawNarration || tx.notes || "");
 
     // 1. Check user-created / protected separate ledgers & explicit aliases FIRST (trains AI on user ledgers)
-    const matchedExisting = findBestMatchingLedger(tx, rawNarration, ledgerCache);
+    const matchedExisting = findBestMatchingLedger(tx, cleanNar, ledgerCache);
     if (matchedExisting && (matchedExisting.isUserCreated || matchedExisting.protectedFromDrawings)) {
       tx.ledgerId = matchedExisting.id;
       tx.keepSeparateLedger = true;
       return tx;
     }
 
-    const mem = state.settings.aiMemory || {};
-    const pKey = normalizePayeeKey(tx.payee);
-    if (pKey && mem[pKey] && mem[pKey].ledgerId && getLedger(mem[pKey].ledgerId)) {
-      tx.ledgerId = mem[pKey].ledgerId;
-      return tx;
+    // 2. Check standard accounting heads (Debit Interest, Bank Charges & Commission, Bank Interest Income)
+    const acctHead = detectAccountingHeadForTx(tx, cleanNar);
+    if (acctHead) {
+      const hLed = findOrCreateLedger(acctHead.name, acctHead.type, ledgerCache);
+      if (hLed) {
+        tx.ledgerId = hLed.id;
+        tx.keepSeparateLedger = true;
+        return tx;
+      }
     }
 
-    const hay = `${tx.payee || ""} ${rawNarration || ""} ${tx.notes || ""}`.toLowerCase();
-    // Drawings detection: cash/ATM withdrawals, self transfers, wallet/personal drawings
+    // 3. Check learned AI memory (skip poisoned targets!)
+    const mem = state.settings.aiMemory || {};
+    const pKey = normalizePayeeKey(tx.payee);
+    if (pKey && mem[pKey] && mem[pKey].ledgerId) {
+      const mLed = getLedger(mem[pKey].ledgerId);
+      if (mLed && !isToxicOrBoilerplateLedgerName(mLed.name)) {
+        tx.ledgerId = mLed.id;
+        return tx;
+      }
+    }
+
+    // 4. Drawings detection: cash/ATM withdrawals, self transfers (NOT "ATM SERVICE BRANCH"!)
+    const hay = `${stripBankBoilerplate(tx.payee || "")} ${cleanNar}`.toLowerCase();
     if (/(atm\s*wdl|atm\s*cash|cash\s*withdrawal|\bself\b|drawings?|own account)/.test(hay)) {
       tx.ledgerId = "led_drawings";
       return tx;
@@ -1025,21 +1297,181 @@
       return tx;
     }
 
-    // Named Person / Party detection from UPI/IMPS/NEFT/RTGS narrations
-    const cleanPayee = String(tx.payee || "").trim();
-    const isGeneric = !cleanPayee || cleanPayee.length < 3
-      || /^(upi reversal|bank entry|bank debit|bank credit|bank interest|debit card|bank ach|internal transfer|imps transfer|neft transfer|rtgs transfer)/i.test(cleanPayee);
-    const fullNar = `${rawNarration || ""} ${tx.notes || ""}`;
-    const isPartyCandidate = tx.category === "personal_transfer"
-      || (tx.method === "UPI" && tx.category === "other_exp")
-      || (tx.type === "income" && /^(salary|freelance|refund)$/.test(tx.category) && !/reversal|interest/i.test(cleanPayee))
-      || /\b(neft|imps|rtgs|mmt\/imps|upi\/(dr|cr))\b/i.test(fullNar);
+    // 5. Create clean canonical ledger for EVERY valid vendor, cheque payee, transfer, or named party
+    const canon = extractCanonicalPartyOrHead(tx.payee, cleanNar, tx.type);
+    const cleanName = canon.name;
+    const isGeneric = isToxicOrBoilerplateLedgerName(cleanName)
+      || /^(upi reversal|bank entry|bank debit|bank credit|internal transfer|imps transfer|neft transfer|rtgs transfer)/i.test(cleanName);
 
-    if (!isGeneric && isPartyCandidate && createMissing) {
-      const led = findOrCreateLedger(cleanPayee, "person", ledgerCache);
+    if (!isGeneric && createMissing) {
+      const led = findOrCreateLedger(cleanName, canon.type || "person", ledgerCache);
       if (led) tx.ledgerId = led.id;
     }
     return tx;
+  }
+
+  /**
+   * Smart Repair & Consolidate Ledgers:
+   * 1) Removes poisoned/boilerplate ledgers (e.g. "ATM SERVICE BRA NCH", "KUMAR A") & unlinks wrongly assigned entries.
+   * 2) Cleans wrapped payees ("TRANSFER TO 97158051499 ...", "CENTRE INW_CLG : ...").
+   * 3) Consolidates duplicate/truncated/spacing/honorific ledgers into ONE single canonical ledger.
+   * 4) Re-assigns bank charges, debit interest, suppliers, cheques & parties cleanly.
+   */
+  function smartRepairAndConsolidateLedgers(opts = {}) {
+    const forceUnlocked = !!opts.force;
+    let repairedPoisoned = 0;
+    let mergedLedgers = 0;
+    let assignedCount = 0;
+    let recategorized = 0;
+
+    if (!Array.isArray(state.ledgers)) state.ledgers = [];
+
+    // Step 1: Identify toxic/boilerplate ledgers & release their transactions (unless manually locked)
+    const toxicIds = new Set();
+    for (const l of state.ledgers) {
+      if (!l || l.id === "led_drawings" || l.type === "drawings") continue;
+      if (isToxicOrBoilerplateLedgerName(l.name) && (!l.isUserCreated || forceUnlocked)) {
+        toxicIds.add(l.id);
+      }
+    }
+    for (const t of state.transactions || []) {
+      if (t.ledgerId && toxicIds.has(t.ledgerId) && (!t.manualLedgerLock || forceUnlocked)) {
+        t.ledgerId = undefined;
+        t.keepSeparateLedger = false;
+        repairedPoisoned++;
+      }
+    }
+    if (toxicIds.size) {
+      state.ledgers = state.ledgers.filter((l) => !toxicIds.has(l.id) || (state.transactions || []).some((t) => t.ledgerId === l.id));
+    }
+
+    // Step 2: Clean boilerplate from tx.payee (preserve rawNarration!)
+    for (const t of state.transactions || []) {
+      if (!t.payee) continue;
+      if (/^(transfer\s+to\s+\d+|centre\s+inw_clg|centre\s+[a-z]{4}0|o\s+[a-z])/i.test(t.payee)
+          || /\/BRANCH\s*:|ATM\s+SERVICE\s+BRA/i.test(t.payee)) {
+        if (!t.rawNarration) t.rawNarration = t.notes || t.payee;
+        const c = extractCanonicalPartyOrHead(t.payee, t.rawNarration, t.type);
+        if (c.name && c.name.length >= 3 && !isToxicOrBoilerplateLedgerName(c.name)) {
+          t.payee = c.name;
+        }
+      }
+    }
+
+    // Step 3: Merge duplicate / honorific / spacing / truncated-prefix ledgers into canonical ledger
+    const survivors = [];
+    const remap = new Map();
+    // Sort so user-created first, then longest clean names first
+    const sorted = [...state.ledgers].sort((a, b) => {
+      if (a.id === "led_drawings") return -1;
+      if (b.id === "led_drawings") return 1;
+      const ua = (a.isUserCreated || a.protectedFromDrawings) ? 1 : 0;
+      const ub = (b.isUserCreated || b.protectedFromDrawings) ? 1 : 0;
+      if (ua !== ub) return ub - ua;
+      // Prefer honorific-free clean names (e.g. "SHASHI KUMAR SINGH" over "Mr SHASHI KUMAR SINGH")
+      const ha = /^(mr|mrs|ms|shri|smt|dr)\.?\s+/i.test(a.name || "") ? 1 : 0;
+      const hb = /^(mr|mrs|ms|shri|smt|dr)\.?\s+/i.test(b.name || "") ? 1 : 0;
+      if (ha !== hb) return ha - hb;
+      return String(b.name || "").length - String(a.name || "").length;
+    });
+
+    for (const l of sorted) {
+      if (!l) continue;
+      if (l.id === "led_drawings" || l.type === "drawings") {
+        survivors.push(l);
+        continue;
+      }
+      const canonInfo = extractCanonicalPartyOrHead(l.name, "", "expense");
+      const lTargetName = (!l.isUserCreated && canonInfo.name && !isToxicOrBoilerplateLedgerName(canonInfo.name)) ? canonInfo.name : l.name;
+      const lComp = compactCanonicalKey(lTargetName);
+      const match = survivors.find((s) => {
+        if (s.type === "drawings") return false;
+        const sComp = compactCanonicalKey(s.name);
+        if (lComp && sComp && lComp.length >= 4 && lComp === sComp) return true;
+        if (isSafeTruncatedPrefixMatch(lTargetName, s.name)) return true;
+        return false;
+      });
+      if (match) {
+        remap.set(l.id, match.id);
+        if (!Array.isArray(match.aliases)) match.aliases = [];
+        if (l.name.toLowerCase() !== match.name.toLowerCase() && !match.aliases.some((a) => a.toLowerCase() === l.name.toLowerCase())) {
+          match.aliases.push(l.name);
+        }
+        if (Array.isArray(l.aliases)) {
+          for (const a of l.aliases) {
+            if (!match.aliases.some((x) => x.toLowerCase() === String(a).toLowerCase())) match.aliases.push(a);
+          }
+        }
+        if (l.isUserCreated || l.protectedFromDrawings) {
+          match.isUserCreated = true;
+          match.protectedFromDrawings = true;
+        }
+        if ((l.type === "vendor" || l.type === "expense_head" || l.type === "income_head") && match.type === "person") {
+          match.type = l.type;
+        }
+        mergedLedgers++;
+      } else {
+        if (!l.isUserCreated && lTargetName !== l.name) {
+          if (!Array.isArray(l.aliases)) l.aliases = [];
+          if (l.name.toLowerCase() !== lTargetName.toLowerCase() && !l.aliases.some((a) => a.toLowerCase() === l.name.toLowerCase())) {
+            l.aliases.push(l.name);
+          }
+          l.name = lTargetName;
+          if (canonInfo.type === "vendor" && l.type === "person") l.type = "vendor";
+        }
+        survivors.push(l);
+      }
+    }
+    if (remap.size) {
+      for (const t of state.transactions || []) {
+        if (t.ledgerId && remap.has(t.ledgerId)) t.ledgerId = remap.get(t.ledgerId);
+      }
+      if (selectedLedgerId && remap.has(selectedLedgerId)) selectedLedgerId = remap.get(selectedLedgerId);
+    }
+    state.ledgers = survivors;
+
+    // Step 4: Clean poisoned aiMemory entries
+    if (state.settings && state.settings.aiMemory) {
+      for (const k of Object.keys(state.settings.aiMemory)) {
+        const entry = state.settings.aiMemory[k];
+        if (entry && entry.ledgerId && remap.has(entry.ledgerId)) entry.ledgerId = remap.get(entry.ledgerId);
+        if (entry && entry.ledgerId && toxicIds.has(entry.ledgerId)) entry.ledgerId = undefined;
+      }
+    }
+
+    // Step 5: Re-assign blank/missing ledgers & fix miscategorized bank charges/receipts/suppliers
+    const cache = buildLedgerMatchCache();
+    for (const t of state.transactions || []) {
+      if (t.type === "transfer") continue;
+      const beforeLed = t.ledgerId;
+      const beforeCat = t.category;
+      const rawSrc = t.rawNarration || t.notes || "";
+      if (!t.manualLedgerLock || !t.ledgerId) {
+        autoAssignLedgerForTx(t, rawSrc, true, cache);
+      }
+      if (t.ledgerId !== beforeLed && t.ledgerId) assignedCount++;
+
+      // Upgrade clearly wrong default categories (e.g. customer receipts stuck on "refund", Debit Interest on "other_exp", Insurance on "transport")
+      const head = detectAccountingHeadForTx(t, rawSrc);
+      const hayLow = `${t.payee} ${rawSrc}`.toLowerCase();
+      if (head && (t.category === "other_exp" || t.category === "refund" || t.category === "shopping" || !t.category)) {
+        t.category = head.category;
+        if (head.costNature) t.costNature = head.costNature;
+      } else if (t.type === "expense" && /\b(insurance|cholamandalam|\blic\b|bajaj allianz|hdfc ergo|icici lombard|star health)\b/.test(hayLow) && (t.category === "other_exp" || t.category === "transport" || !t.category)) {
+        t.category = "insurance"; t.costNature = "fixed";
+      } else if (t.type === "income" && t.category === "refund" && !/\b(rev|drc|reversal|refund|cashback)\b/i.test(hayLow)) {
+        t.category = "business_receipts";
+      } else if (t.type === "expense" && (t.category === "other_exp" || !t.category)) {
+        if (/\b(oil mills?|food prod|flour mil|swadeshi|enterpris|industr|traders?|agency|bhandar|motors?|inw_clg|cheque)\b/.test(hayLow) || t.method === "Cheque") t.category = "vendor_payment";
+      }
+      if (t.category !== beforeCat) recategorized++;
+    }
+
+    // Drop completely unused auto-created ledgers that ended up with 0 transactions
+    const usedIds = new Set((state.transactions || []).map((t) => t.ledgerId).filter(Boolean));
+    state.ledgers = state.ledgers.filter((l) => l.id === "led_drawings" || l.isUserCreated || l.protectedFromDrawings || usedIds.has(l.id));
+
+    return { repairedPoisoned, mergedLedgers, assignedCount, recategorized };
   }
 
   function getTransactionsInRange(start, end) {
@@ -1347,7 +1779,8 @@
 
     const titles = {
       overview: ["Overview", "Clean home summary & one-tap shortcuts to Ledgers, Banks & Statements"],
-      ledgers: ["Bank & Party Ledgers", "Master Bank Ledger, Bank Summaries & Separate Party Ledgers"],
+      ledgers: ["Master Bank Ledger", "Consolidated T-Account Master Ledger, Bank Summaries & Ledger List View"],
+      all_ledgers: ["All Ledgers", "Dedicated directory of every Party, Vendor, Expense Head, Income Head & Drawings ledger"],
       monthly: ["Monthly Cost & Trend Intelligence", "Summary, trend analysis, Fixed vs Variable bifurcation, and Petty / Big / Special expenses"],
       transactions: ["Transactions Ledger", "Search, filter, change ledger, attach receipts, and bulk edit"],
       accounts: ["Accounts & Cards", "Bank accounts, cash wallets, credit limits, and balances"],
@@ -1368,6 +1801,7 @@
     }
     if (safeView === "overview") renderOverview(container);
     else if (safeView === "ledgers") renderLedgersView(container);
+    else if (safeView === "all_ledgers") { ledgerSubView = "directory"; renderLedgersView(container, { standaloneAllLedgers: true }); }
     else if (safeView === "monthly") renderMonthlyIntelligenceView(container);
     else if (safeView === "transactions") renderTransactionsView(container);
     else if (safeView === "accounts") renderAccountsView(container);
@@ -1632,7 +2066,7 @@
     };
     document.getElementById("ov-open-party-led-btn").onclick = () => {
       ledgerSubView = "directory";
-      switchView("ledgers");
+      switchView("all_ledgers");
     };
     document.getElementById("ov-all-banks-btn").onclick = () => {
       ledgerSubView = "banks_summary";
@@ -1720,6 +2154,8 @@
             <select id="lf-type">
               <option value="person" ${!led || led.type === "person" ? "selected" : ""}>Personal / Party Account</option>
               <option value="vendor" ${led?.type === "vendor" ? "selected" : ""}>Vendor / Supplier</option>
+              <option value="expense_head" ${led?.type === "expense_head" ? "selected" : ""}>Expense Head (e.g. Bank Charges, Interest)</option>
+              <option value="income_head" ${led?.type === "income_head" ? "selected" : ""}>Income Head (e.g. Sales, Receipts)</option>
               <option value="drawings" ${led?.type === "drawings" ? "selected" : ""}>Drawings (Self / Personal)</option>
               <option value="other" ${led?.type === "other" ? "selected" : ""}>Other Separate Ledger</option>
             </select>
@@ -1984,13 +2420,15 @@
     };
   }
 
-  function renderLedgersView(root) {
+  function renderLedgersView(root, viewOpts = {}) {
+    const standaloneAllLedgers = !!viewOpts.standaloneAllLedgers;
+    if (standaloneAllLedgers) ledgerSubView = "directory";
     const { start, end, label } = getPeriodBounds();
     const curStartStr = formatDateYMD(start);
     const curEndStr = formatDateYMD(end);
 
-    const activeLed = selectedLedgerId !== "bank_all" ? getLedger(selectedLedgerId) : null;
-    if (selectedLedgerId !== "bank_all" && !activeLed) selectedLedgerId = "bank_all";
+    const activeLed = (!standaloneAllLedgers && selectedLedgerId !== "bank_all") ? getLedger(selectedLedgerId) : null;
+    if (!standaloneAllLedgers && selectedLedgerId !== "bank_all" && !activeLed) selectedLedgerId = "bank_all";
 
     const matchesAcc = (t) => {
       if (ledgerAccountFilter === "all") return true;
@@ -2042,7 +2480,7 @@
       ledSums[t.ledgerId].count++;
     }
 
-    const subTabsHtml = `
+    const subTabsHtml = standaloneAllLedgers ? "" : `
       <div class="ledger-subtabs">
         <button type="button" class="tier-tab ${ledgerSubView === "bank" ? "active" : ""}" id="led-tab-bank">📒 Master &amp; Active T-Ledger</button>
         <button type="button" class="tier-tab ${ledgerSubView === "banks_summary" ? "active" : ""}" id="led-tab-banks-sum">🏛️ Banks Summary (${(state.accounts || []).length})</button>
@@ -2066,6 +2504,7 @@
             <label class="inline-date-field"><span class="text-xs muted">From</span><input id="led-from-date" type="date" value="${curStartStr}" /></label>
             <label class="inline-date-field"><span class="text-xs muted">To</span><input id="led-to-date" type="date" value="${curEndStr}" /></label>
             <button type="button" class="btn btn-primary btn-sm" id="new-ledger-btn">+ New Ledger</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="smart-consolidate-btn" title="Fix poisoned/duplicate/truncated ledgers and group bank charges &amp; suppliers">🧹 Consolidate &amp; Repair</button>
             <button type="button" class="btn btn-warm btn-sm" id="ai-sync-ledgers-btn">✨ AI Match Ledgers</button>
           </div>
         </details>
@@ -2165,8 +2604,10 @@
           <select id="led-dir-type">
             <option value="all" ${ledgerDirType === "all" ? "selected" : ""}>All Ledger Types</option>
             <option value="person" ${ledgerDirType === "person" ? "selected" : ""}>Personal / Party Accounts</option>
-            <option value="drawings" ${ledgerDirType === "drawings" ? "selected" : ""}>Drawings</option>
             <option value="vendor" ${ledgerDirType === "vendor" ? "selected" : ""}>Vendor / Supplier</option>
+            <option value="expense_head" ${ledgerDirType === "expense_head" ? "selected" : ""}>Expense Heads (Charges / Interest)</option>
+            <option value="income_head" ${ledgerDirType === "income_head" ? "selected" : ""}>Income Heads</option>
+            <option value="drawings" ${ledgerDirType === "drawings" ? "selected" : ""}>Drawings</option>
             <option value="other" ${ledgerDirType === "other" ? "selected" : ""}>Other</option>
           </select>
         </div>
@@ -2174,10 +2615,14 @@
         <div class="card" style="padding:0;overflow:hidden;">
           <div class="card-header" style="padding:14px 16px;margin:0;border-bottom:1px solid var(--border);">
             <div>
-              <h3 class="card-title">All Party &amp; Separate Ledgers (${rows.length})</h3>
-              <p class="card-subtitle">Click any ledger to view its Dr/Cr account or edit linked transactions &amp; AI keywords for ${esc(label)}</p>
+              <h3 class="card-title">All Ledgers Directory (${rows.length})</h3>
+              <p class="card-subtitle">Dedicated separate list of every accounting ledger — click any ledger to open its Dr/Cr T-Account for ${esc(label)}</p>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" id="dir-new-led-btn">+ Add Ledger &amp; Link Entries</button>
+            <div class="flex-gap" style="flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="dir-open-master-btn">📒 Master Ledger</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="dir-export-excel-btn">📊 Export Excel</button>
+              <button type="button" class="btn btn-primary btn-sm" id="dir-new-led-btn">+ Add Ledger &amp; Link Entries</button>
+            </div>
           </div>
           <div class="table-wrap" style="border:none;">
             <table class="data-table">
@@ -2204,11 +2649,11 @@
                       <td class="text-xs muted">${idx + 1}</td>
                       <td>
                         <button type="button" class="link-btn" data-open-dir-led="${l.id}" style="text-align:left;">
-                          ${l.type === "drawings" ? "💸" : isProt ? "🔒" : "👤"} ${esc(l.name)}
+                          ${getLedgerTypeIcon(l)} ${esc(l.name)}
                         </button>
                         ${l.notes ? `<div class="text-xs muted">${esc(l.notes)}</div>` : ""}
                       </td>
-                      <td><span class="tag-chip">${esc(l.type)}</span></td>
+                      <td><span class="tag-chip">${esc(LEDGER_TYPE_LABELS[l.type] || l.type)}</span></td>
                       <td>
                         ${l.type === "drawings"
                           ? `<span class="badge cost-pill-variable">Drawings Bucket</span>`
@@ -2236,16 +2681,37 @@
       bindLedgerCommonEvents(root);
       const dirNewBtn = document.getElementById("dir-new-led-btn");
       if (dirNewBtn) dirNewBtn.onclick = () => openLedgerModal();
+      const dirMasterBtn = document.getElementById("dir-open-master-btn");
+      if (dirMasterBtn) dirMasterBtn.onclick = () => { selectedLedgerId = "bank_all"; ledgerSubView = "bank"; switchView("ledgers"); };
+      const dirExpBtn = document.getElementById("dir-export-excel-btn");
+      if (dirExpBtn) dirExpBtn.onclick = () => {
+        const masterSum = computeAccountPeriodSummary(ledgerAccountFilter);
+        const inR = (state.transactions || []).filter((t) => matchesAcc(t) && new Date(t.date) >= start && new Date(t.date) <= end).sort((a, b) => new Date(a.date) - new Date(b.date));
+        const drR = [], crR = [];
+        for (const t of inR) {
+          const amt = txBaseAmount(t);
+          if (isRowInflow(t)) drR.push({ tx: t, amt });
+          else if (isRowOutflow(t)) crR.push({ tx: t, amt });
+        }
+        const bTot = Math.max((masterSum.openB > 0 ? masterSum.openB : 0) + masterSum.dr + (masterSum.closeB < 0 ? Math.abs(masterSum.closeB) : 0), (masterSum.openB < 0 ? Math.abs(masterSum.openB) : 0) + masterSum.cr + (masterSum.closeB > 0 ? masterSum.closeB : 0));
+        exportLedgerExcel({
+          activeLed: null, accFilter: ledgerAccountFilter, label, curStartStr, curEndStr,
+          openingBal: masterSum.openB, closingBal: masterSum.closeB,
+          drRows: drR, crRows: crR, consolidatedDrawingsDr: [], consolidatedDrawingsCr: [],
+          drTxSum: masterSum.dr, crTxSum: masterSum.cr, balancedTotal: bTot,
+          inRange: inR, isRowInflow, displayMode: "consolidated", groupSingleUpi: groupSingleUpiReceipts
+        });
+      };
       document.getElementById("led-dir-search").oninput = (e) => {
         ledgerDirSearch = e.target.value;
         const pos = e.target.selectionStart;
-        renderLedgersView(root);
+        renderLedgersView(root, viewOpts);
         const inp = document.getElementById("led-dir-search");
         if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
       };
-      document.getElementById("led-dir-type").onchange = (e) => { ledgerDirType = e.target.value; renderLedgersView(root); };
+      document.getElementById("led-dir-type").onchange = (e) => { ledgerDirType = e.target.value; renderLedgersView(root, viewOpts); };
       root.querySelectorAll("[data-open-dir-led]").forEach((b) => {
-        b.onclick = () => { selectedLedgerId = b.dataset.openDirLed; ledgerSubView = "bank"; renderLedgersView(root); };
+        b.onclick = () => { selectedLedgerId = b.dataset.openDirLed; ledgerSubView = "bank"; if (standaloneAllLedgers) switchView("ledgers"); else renderLedgersView(root); };
       });
       root.querySelectorAll("[data-toggle-prot]").forEach((b) => {
         b.onclick = () => {
@@ -2254,7 +2720,7 @@
           l.protectedFromDrawings = !(l.protectedFromDrawings || l.isUserCreated);
           l.isUserCreated = l.protectedFromDrawings;
           saveState();
-          renderLedgersView(root);
+          renderLedgersView(root, viewOpts);
           toast(l.protectedFromDrawings ? `"${l.name}" protected — always stays separate.` : `"${l.name}" unprotected.`);
         };
       });
@@ -2267,7 +2733,7 @@
           }
           state.ledgers = (state.ledgers || []).filter((x) => x.id !== lid);
           if (selectedLedgerId === lid) selectedLedgerId = "bank_all";
-          saveState(); updateSidebarMeta(); renderLedgersView(root); toast("Separate ledger deleted.");
+          saveState(); updateSidebarMeta(); renderLedgersView(root, viewOpts); toast("Separate ledger deleted.");
         };
       });
       return;
@@ -2391,6 +2857,103 @@
           </tr>`).join("") : ""}`;
     };
 
+    // Helper: consolidate rows on Master Bank Ledger by single ledger account / canonical party
+    const buildConsolidatedGroups = (rows, sideKey, allowSingleUpiRollup = false) => {
+      const map = new Map();
+      for (const item of rows) {
+        const tx = item.tx;
+        const led = getLedger(tx.ledgerId);
+        let groupKey = "";
+        let groupLabel = "";
+        let ledgerId = led ? led.id : "";
+        if (led) {
+          groupKey = "led:" + led.id;
+          groupLabel = led.name;
+        } else {
+          const head = detectAccountingHeadForTx(tx, tx.rawNarration || tx.notes || "");
+          if (head) {
+            groupKey = "head:" + head.name.toLowerCase();
+            groupLabel = head.name;
+          } else {
+            const c = extractCanonicalPartyOrHead(tx.payee, tx.rawNarration || tx.notes || "", tx.type);
+            groupKey = "p:" + (compactCanonicalKey(c.name) || normalizePayeeKey(tx.payee) || tx.id);
+            groupLabel = c.name || tx.payee || "Entry";
+          }
+        }
+        if (!map.has(groupKey)) {
+          map.set(groupKey, { key: sideKey + ":" + groupKey, ledgerId, led, label: groupLabel, total: 0, items: [] });
+        }
+        const g = map.get(groupKey);
+        g.total += item.amt;
+        g.items.push(item);
+      }
+
+      let groups = Array.from(map.values());
+      if (allowSingleUpiRollup && sideKey === "dr") {
+        const kept = [];
+        const sundry = { key: "dr:sundry_upi", ledgerId: "", led: null, label: "Sundry UPI / Retail Receipts", total: 0, items: [], isSundry: true };
+        for (const g of groups) {
+          const isProtectedOrSpecial = g.led && (g.led.isUserCreated || g.led.protectedFromDrawings || g.led.type === "vendor" || g.led.type === "income_head" || g.led.type === "drawings" || g.led.type === "capital" || g.led.type === "loan");
+          const allSmallUpi = g.items.length === 1 && !isProtectedOrSpecial && g.items[0].tx.method === "UPI";
+          if (allSmallUpi) {
+            sundry.total += g.total;
+            sundry.items.push(g.items[0]);
+          } else {
+            kept.push(g);
+          }
+        }
+        if (sundry.items.length >= 2) kept.push(sundry);
+        else kept.push(...sundry.items.map((it) => ({ key: "dr:single:" + it.tx.id, ledgerId: it.tx.ledgerId || "", led: getLedger(it.tx.ledgerId), label: getLedger(it.tx.ledgerId)?.name || it.tx.payee, total: it.amt, items: [it] })));
+        groups = kept;
+      }
+
+      groups.sort((a, b) => b.total - a.total);
+      return groups;
+    };
+
+    const useConsolidated = !activeLed && ledgerDisplayMode === "consolidated";
+    const visibleDrGroups = useConsolidated ? buildConsolidatedGroups(visibleDrRows, "dr", groupSingleUpiReceipts) : [];
+    const visibleCrGroups = useConsolidated ? buildConsolidatedGroups(visibleCrRows, "cr", false) : [];
+
+    const renderConsolidatedGroupRows = (groups, sidePrefix, isIncomeSide) => {
+      return groups.map((g) => {
+        const isOpen = expandedLedgerGroups.has(g.key);
+        const icon = g.isSundry ? "🧺" : (g.led ? getLedgerTypeIcon(g.led) : "📄");
+        const firstDate = g.items[0]?.tx?.date;
+        const lastDate = g.items[g.items.length - 1]?.tx?.date;
+        const dateSpan = g.items.length === 1
+          ? fmtShortDate(firstDate)
+          : `${fmtShortDate(firstDate)} – ${fmtShortDate(lastDate)}`;
+        return `
+          <tr class="led-group-row" data-toggle-group="${esc(g.key)}">
+            <td class="text-xs muted" style="white-space:nowrap;">${esc(dateSpan)}</td>
+            <td>
+              <div class="flex-between" style="gap:6px;flex-wrap:wrap;">
+                <span><strong>${sidePrefix} ${esc(g.label)}</strong><span class="led-count-badge">${g.items.length}</span></span>
+                <span class="flex-gap" style="gap:4px;">
+                  ${g.ledgerId ? `<button type="button" class="ledger-chip-btn" data-open-group-led="${esc(g.ledgerId)}" title="Open this separate ledger">${icon} Open</button>` : ""}
+                  <button type="button" class="led-expand-btn" data-toggle-group="${esc(g.key)}">${isOpen ? "▾ Hide" : `▸ ${g.items.length > 1 ? "View " + g.items.length : "Details"}`}</button>
+                </span>
+              </div>
+              <div class="text-xs muted">${g.isSundry ? "Single-entry UPI receipts rolled up for a compact Master Ledger" : (g.led ? esc(LEDGER_TYPE_LABELS[g.led.type] || g.led.type) : "Grouped by party/head")}${g.items.length > 1 ? ` &bull; ${g.items.length} transactions combined` : ""}</div>
+            </td>
+            <td class="text-right money-val ${isIncomeSide ? "amount-income" : ""}"><strong>${fmtMoney(g.total)}</strong></td>
+          </tr>
+          ${isOpen ? g.items.map(({ tx, amt }) => `
+            <tr class="led-sub-row">
+              <td class="text-xs muted" style="padding-left:16px;white-space:nowrap;">↳ ${fmtShortDate(tx.date)}</td>
+              <td>
+                <div class="flex-between" style="gap:6px;flex-wrap:wrap;">
+                  <span>${sidePrefix} ${esc(tx.payee)}</span>
+                  ${renderLedChip(tx)}
+                </div>
+                <div class="text-xs muted">${renderTxContextMeta(tx)}</div>
+              </td>
+              <td class="text-right money-val">${fmtMoney(amt)}</td>
+            </tr>`).join("") : ""}`;
+      }).join("");
+    };
+
     const drBodyHtml = `
       ${openingBal > 0.009 && !activeLed && !txSearchQ ? `
         <tr style="background:var(--emerald-soft);">
@@ -2399,7 +2962,9 @@
           <td class="text-right money-val amount-income">${fmtMoney(openingBal)}</td>
         </tr>` : ""}
       ${renderConsolidatedDrawingsRow(consolidatedDrawingsDr, "To")}
-      ${visibleDrRows.map(({ tx, amt }) => `
+      ${useConsolidated
+        ? renderConsolidatedGroupRows(visibleDrGroups, "To", true)
+        : visibleDrRows.map(({ tx, amt }) => `
         <tr>
           <td class="text-xs muted" style="white-space:nowrap;">${fmtShortDate(tx.date)}</td>
           <td>
@@ -2427,7 +2992,9 @@
           <td class="text-right money-val">${fmtMoney(Math.abs(openingBal))}</td>
         </tr>` : ""}
       ${renderConsolidatedDrawingsRow(consolidatedDrawingsCr, "By")}
-      ${visibleCrRows.map(({ tx, amt }) => `
+      ${useConsolidated
+        ? renderConsolidatedGroupRows(visibleCrGroups, "By", false)
+        : visibleCrRows.map(({ tx, amt }) => `
         <tr>
           <td class="text-xs muted" style="white-space:nowrap;">${fmtShortDate(tx.date)}</td>
           <td>
@@ -2495,6 +3062,7 @@
             <label class="inline-date-field"><span class="text-xs muted">From</span><input id="led-from-date" type="date" value="${curStartStr}" /></label>
             <label class="inline-date-field"><span class="text-xs muted">To</span><input id="led-to-date" type="date" value="${curEndStr}" /></label>
             <button type="button" class="btn btn-primary btn-sm" id="new-ledger-btn">+ New Ledger</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="smart-consolidate-btn" title="Fix poisoned/duplicate/truncated ledgers and group bank charges &amp; suppliers">🧹 Consolidate &amp; Repair</button>
             <button type="button" class="btn btn-warm btn-sm" id="ai-sync-ledgers-btn">✨ AI Match Ledgers</button>
             <button type="button" class="btn btn-secondary btn-sm" id="export-ledger-excel-btn">📊 Export Excel</button>
             <button type="button" class="btn btn-ghost btn-sm" id="export-ledger-btn">Export CSV</button>
@@ -2583,16 +3151,32 @@
           </div>
         </aside>
 
-        <!-- Clean T-Account Bank / Party Ledger Pane (No redundant Opening/Net KPI boxes!) -->
+        <!-- Clean T-Account Bank / Party Ledger Pane -->
         <div style="min-width:0;">
+          ${!activeLed ? `
+            <div class="ledger-mode-bar">
+              <div class="flex-gap" style="flex-wrap:wrap;gap:8px;">
+                <div class="ledger-mode-pills">
+                  <button type="button" class="ledger-mode-pill ${ledgerDisplayMode === "consolidated" ? "active" : ""}" data-led-mode="consolidated">📊 Consolidated by Ledger</button>
+                  <button type="button" class="ledger-mode-pill ${ledgerDisplayMode === "detailed" ? "active" : ""}" data-led-mode="detailed">📋 Detailed Entries</button>
+                </div>
+                ${ledgerDisplayMode === "consolidated" ? `
+                  <label class="checkbox-label text-xs" style="margin:0;">
+                    <input type="checkbox" id="led-group-single-upi" ${groupSingleUpiReceipts ? "checked" : ""} />
+                    <span>Roll up 1-entry UPI receipts → Sundry Receipts</span>
+                  </label>` : ""}
+              </div>
+              <span class="text-xs muted">${useConsolidated ? `<strong>${visibleDrGroups.length}</strong> Dr / <strong>${visibleCrGroups.length}</strong> Cr ledger rows (from ${visibleInRange.length} entries)` : `${visibleInRange.length} individual entries`}</span>
+            </div>` : ""}
+
           <div class="ledger-tx-search-bar">
             <input id="led-tx-search" type="search" placeholder="Search entries in this ledger (name, narration, ref, amount)..." value="${esc(ledgerTxSearch)}" />
             ${txSearchQ ? `<button type="button" class="btn btn-ghost btn-xs" id="led-tx-search-clear">Clear (${visibleDrRows.length + visibleCrRows.length} shown)</button>` : ""}
           </div>
 
           <div class="ledger-mobile-tabs mb-3">
-            <button type="button" class="tier-tab ${ledgerMobileSide === "dr" ? "active" : ""}" data-mside="dr">Dr. Side (${visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)})</button>
-            <button type="button" class="tier-tab ${ledgerMobileSide === "cr" ? "active" : ""}" data-mside="cr">Cr. Side (${visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)})</button>
+            <button type="button" class="tier-tab ${ledgerMobileSide === "dr" ? "active" : ""}" data-mside="dr">Dr. Side (${useConsolidated ? visibleDrGroups.length : visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)})</button>
+            <button type="button" class="tier-tab ${ledgerMobileSide === "cr" ? "active" : ""}" data-mside="cr">Cr. Side (${useConsolidated ? visibleCrGroups.length : visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)})</button>
             <button type="button" class="tier-tab ${ledgerMobileSide === "all" ? "active" : ""}" data-mside="all">Combined</button>
           </div>
 
@@ -2610,7 +3194,7 @@
               <div class="t-ledger-col ${ledgerMobileSide !== "dr" ? "mobile-hidden" : ""}">
                 <div class="t-ledger-head t-ledger-head-dr">
                   <span>Dr. Side — Receipts / Inflows</span>
-                  <span>${visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)} entries</span>
+                  <span>${useConsolidated ? `${visibleDrGroups.length} ledger(s) · ${visibleDrRows.length} tx` : `${visibleDrRows.length + (consolidatedDrawingsDr.length && !txSearchQ ? 1 : 0)} entries`}</span>
                 </div>
                 <div class="t-ledger-body">
                   <table class="t-ledger-table">
@@ -2627,7 +3211,7 @@
               <div class="t-ledger-col ${ledgerMobileSide !== "cr" ? "mobile-hidden" : ""}">
                 <div class="t-ledger-head t-ledger-head-cr">
                   <span>Cr. Side — Payments / Outflows</span>
-                  <span>${visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)} entries</span>
+                  <span>${useConsolidated ? `${visibleCrGroups.length} ledger(s) · ${visibleCrRows.length} tx` : `${visibleCrRows.length + (consolidatedDrawingsCr.length && !txSearchQ ? 1 : 0)} entries`}</span>
                 </div>
                 <div class="t-ledger-body">
                   <table class="t-ledger-table">
@@ -2681,7 +3265,31 @@
     if (txSearchClear) txSearchClear.onclick = () => { ledgerTxSearch = ""; renderLedgersView(root); };
 
     const dirTabLink = document.getElementById("open-dir-tab-link");
-    if (dirTabLink) dirTabLink.onclick = () => { ledgerSubView = "directory"; renderLedgersView(root); };
+    if (dirTabLink) dirTabLink.onclick = () => switchView("all_ledgers");
+    root.querySelectorAll("[data-led-mode]").forEach((b) => {
+      b.onclick = () => { ledgerDisplayMode = b.dataset.ledMode; renderLedgersView(root); };
+    });
+    const grpUpiChk = document.getElementById("led-group-single-upi");
+    if (grpUpiChk) {
+      grpUpiChk.onchange = (e) => { groupSingleUpiReceipts = !!e.target.checked; renderLedgersView(root); };
+    }
+    root.querySelectorAll("[data-toggle-group]").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest("[data-open-group-led]")) return;
+        e.stopPropagation();
+        const k = el.dataset.toggleGroup;
+        if (expandedLedgerGroups.has(k)) expandedLedgerGroups.delete(k);
+        else expandedLedgerGroups.add(k);
+        renderLedgersView(root);
+      };
+    });
+    root.querySelectorAll("[data-open-group-led]").forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        selectedLedgerId = b.dataset.openGroupLed;
+        renderLedgersView(root);
+      };
+    });
     const editActiveBtn = document.getElementById("edit-active-led-btn");
     if (editActiveBtn && activeLed) editActiveBtn.onclick = () => openLedgerModal(activeLed.id);
 
@@ -2718,7 +3326,11 @@
         crTxSum,
         balancedTotal,
         inRange,
-        isRowInflow
+        isRowInflow,
+        displayMode: useConsolidated ? "consolidated" : "detailed",
+        groupSingleUpi: groupSingleUpiReceipts,
+        drGroups: useConsolidated ? buildConsolidatedGroups(drRows, "dr", groupSingleUpiReceipts) : null,
+        crGroups: useConsolidated ? buildConsolidatedGroups(crRows, "cr", false) : null
       });
     };
 
@@ -2758,15 +3370,25 @@
     });
 
     function bindLedgerCommonEvents(scopeRoot) {
-      document.getElementById("led-tab-bank").onclick = () => { ledgerSubView = "bank"; renderLedgersView(scopeRoot); };
+      const tbBank = document.getElementById("led-tab-bank");
+      if (tbBank) tbBank.onclick = () => { ledgerSubView = "bank"; renderLedgersView(scopeRoot); };
       const bsTab = document.getElementById("led-tab-banks-sum");
       if (bsTab) bsTab.onclick = () => { ledgerSubView = "banks_summary"; renderLedgersView(scopeRoot); };
-      document.getElementById("led-tab-dir").onclick = () => { ledgerSubView = "directory"; renderLedgersView(scopeRoot); };
-      document.getElementById("led-acc-select").onchange = (e) => { ledgerAccountFilter = e.target.value; renderLedgersView(scopeRoot); };
+      const tbDir = document.getElementById("led-tab-dir");
+      if (tbDir) tbDir.onclick = () => { ledgerSubView = "directory"; renderLedgersView(scopeRoot); };
+      const scBtn = document.getElementById("smart-consolidate-btn");
+      if (scBtn) scBtn.onclick = () => {
+        const rep = smartRepairAndConsolidateLedgers();
+        saveState();
+        updateSidebarMeta();
+        renderLedgersView(scopeRoot, viewOpts);
+        toast(`Consolidated: ${rep.mergedLedgers} merged, ${rep.repairedPoisoned} poisoned fixed, ${rep.assignedCount} assigned, ${rep.recategorized} recategorized.`);
+      };
+      document.getElementById("led-acc-select").onchange = (e) => { ledgerAccountFilter = e.target.value; renderLedgersView(scopeRoot, viewOpts); };
       document.getElementById("led-add-bank-btn").onclick = () => {
         openAccountModal(null, (created) => {
           ledgerAccountFilter = created.id;
-          renderLedgersView(scopeRoot);
+          renderLedgersView(scopeRoot, viewOpts);
         });
       };
       document.getElementById("led-month-pick").onchange = (e) => {
@@ -2777,7 +3399,7 @@
         currentPeriod = "custom";
         const gp = document.getElementById("global-period-select");
         if (gp) gp.value = "custom";
-        renderLedgersView(scopeRoot);
+        renderLedgersView(scopeRoot, viewOpts);
       };
       const applyDates = () => {
         const f = document.getElementById("led-from-date").value;
@@ -2788,7 +3410,7 @@
           currentPeriod = "custom";
           const gp = document.getElementById("global-period-select");
           if (gp) gp.value = "custom";
-          renderLedgersView(scopeRoot);
+          renderLedgersView(scopeRoot, viewOpts);
         }
       };
       document.getElementById("led-from-date").onchange = applyDates;
@@ -2798,27 +3420,16 @@
         const btn = document.getElementById("ai-sync-ledgers-btn");
         btn.disabled = true; btn.textContent = "Matching…";
         try {
+          // 1) Local accounting repair & consolidation FIRST (removes ATM SERVICE BRANCH / KUMAR A, merges truncated vendors, assigns bank charges/interest!)
+          const rep = smartRepairAndConsolidateLedgers();
+          // 2) Hybrid AI classification & ledger matching
           const res = await runHybridAIClassification(state.transactions || [], { onlyUncertain: true });
-          let linked = 0;
-          const cache = buildLedgerMatchCache();
-          for (const t of state.transactions || []) {
-            if (t.manualLedgerLock) continue;
-            const rawSrc = t.rawNarration || t.notes || "";
-            if (rawSrc && /^(imps|mmt|neft|rtgs|upi|by transfer|to transfer)/i.test(t.payee || "")) {
-              const reparsed = parseBankNarration(rawSrc, t.type === "income");
-              if (reparsed.payee && reparsed.payee.length >= 3 && !/^(imps|neft|rtgs|bank )/i.test(reparsed.payee)) {
-                t.payee = reparsed.payee;
-                if (reparsed.method) t.method = reparsed.method;
-              }
-            }
-            const before = t.ledgerId;
-            autoAssignLedgerForTx(t, rawSrc, true, cache);
-            if (t.ledgerId !== before) linked++;
-          }
+          // 3) Final consolidation pass to ensure AI-returned variants stay cleanly merged
+          const rep2 = smartRepairAndConsolidateLedgers();
           await saveState();
           updateSidebarMeta();
-          renderLedgersView(scopeRoot);
-          toast(`✨ Matched ledgers: ${linked} entry(ies) linked via ${res.source}.`);
+          renderLedgersView(scopeRoot, viewOpts);
+          toast(`✨ ${res.source}: ${rep.mergedLedgers + rep2.mergedLedgers} merged, ${rep.repairedPoisoned + rep2.repairedPoisoned} fixed, ${rep.assignedCount + rep2.assignedCount} assigned.`);
         } catch (err) {
           toast("Ledger AI match failed: " + err.message);
         } finally {
@@ -5497,14 +6108,27 @@
       return { payee, method, refNo, raw: clean };
     }
 
-    // 0b. INW_CLG cheque clearing: "INW_CLG :ClgInwPr: PREMSONS MOTOR ,ChqNo:186292,"
-    const inwM = clean.match(/^INW_CLG\s*:(?:[^:]+:)?\s*([^,]+)/i);
+    // 0b. INW_CLG cheque clearing: "INW_CLG :ClgInwPr: PREMSONS MOTOR ,ChqNo:186292," or "CENTRE INW_CLG :SWADESHI PRODUCT AGENCY"
+    const inwM = clean.match(/^(?:CENTRE\s+)?INW_CLG\s*:(?:[^:]+:)?\s*([^,]+)/i);
     if (inwM) {
       method = "Cheque";
       const chqNoM = clean.match(/ChqNo\s*:\s*(\d+)/i);
       if (chqNoM) refNo = chqNoM[1];
-      payee = cleanBankPayeeDisplay(inwM[1].replace(/,?\s*\/BRANCH.*$/i, "").trim(), clean) || inwM[1].trim();
+      const rawInw = inwM[1].replace(/,?\s*\/BRANCH.*$/i, "").trim();
+      const canonInw = extractCanonicalPartyOrHead(rawInw, clean, isCredit ? "income" : "expense");
+      payee = canonInw.name || cleanBankPayeeDisplay(rawInw, clean) || rawInw;
       return { payee, method, refNo, raw: clean };
+    }
+
+    // 0c. "TRANSFER TO <acct> <party>" (Indian Bank NEFT/RTGS/Internal transfers)
+    const trfToM = clean.match(/^TRANSFER\s+TO\s+\d+\s*[\/ ]\s*(.+)$/i);
+    if (trfToM) {
+      method = "Bank Transfer";
+      const canonTrf = extractCanonicalPartyOrHead(clean, clean, isCredit ? "income" : "expense");
+      if (canonTrf.name && canonTrf.name.length >= 3) {
+        payee = canonTrf.name;
+        return { payee, method, refNo, raw: clean };
+      }
     }
 
     // 1. UPI/DR/123456/Name/BANK/vpa/remark...
@@ -5758,14 +6382,16 @@
 
     const hay = `${tx.payee} ${rawNarration || ""} ${tx.notes || ""}`.toLowerCase();
     if (tx.type === "income") {
-      if (/(interest credit|int\.pd|closure proceeds|dividend|nextbillion|indian clearing|bse clearing|nse clearing|gr0ww invest|groww invest|zerodha)/.test(hay)) {
+      if (/(interest credit|int\.pd|credit interest|sb interest|closure proceeds|dividend|nextbillion|indian clearing|bse clearing|nse clearing|gr0ww invest|groww invest|zerodha)/.test(hay)) {
         tx.category = "investments"; tx.aiConfidence = 0.92; tx.aiReason = "Interest / investment payout";
       } else if (/(upi\/rev|cemtex|upi\/drc|refund|cashback|reversal|google i.*goog-payme)/.test(hay)) {
         tx.category = "refund"; tx.aiConfidence = 0.92; tx.aiReason = "Refund / reversal pattern";
-      } else if (/(associates|salary|payroll|pvt ltd|technologies|solutions|neft|stipend)/.test(hay)) {
-        tx.category = "salary"; tx.aiConfidence = 0.88; tx.aiReason = "Payroll / NEFT credit";
+      } else if (/(salary|payroll|stipend|wages)/.test(hay)) {
+        tx.category = "salary"; tx.aiConfidence = 0.9; tx.aiReason = "Payroll / salary credit";
+      } else if (/(associates|pvt ltd|technologies|solutions|neft)/.test(hay) && txBaseAmount(tx) >= 5000) {
+        tx.category = "business_receipts"; tx.aiConfidence = 0.85; tx.aiReason = "Business / NEFT receipt";
       } else {
-        tx.category = "refund"; tx.aiConfidence = 0.55; tx.aiReason = "General credit";
+        tx.category = "business_receipts"; tx.aiConfidence = 0.72; tx.aiReason = "Customer / party receipt";
       }
       return tx;
     }
@@ -5773,16 +6399,22 @@
     // Expenses: Fixed obligations vs Variable sectors + VPA/remark hints
     let conf = 0.9;
     let reason = "Pattern match";
-    if (/(bajaj fi|bflautopay|idfc|tatacap|tata capital|nach|achdr|cmp mandate|emi\b|loan|hdfc ltd|home credit|kissht|navi fin)/.test(hay)) {
+    if (/(debit\s+interest|od\s+interest|interest\s+debit|penal\s+interest)/.test(hay)) {
+      tx.category = "bank_interest"; tx.costNature = "fixed"; reason = "OD / Debit interest";
+    } else if (/(bajaj fi|bflautopay|idfc|tatacap|tata capital|nach|achdr|cmp mandate|emi\b|loan|hdfc ltd|home credit|kissht|navi fin)/.test(hay)) {
       tx.category = "emi_loan"; tx.costNature = "fixed"; reason = "Loan / EMI mandate";
     } else if (/(mutual f|groww|zerodha|sip\b|iccl|kuvera|upstox|coin by|ppf|nps)/.test(hay)) {
       tx.category = "sip_invest"; tx.costNature = "fixed"; reason = "Investment / SIP";
-    } else if (/(ach charges|amc\b|atmcard|atm ann\.?\s*chrg|sms alert|sms chrg|folio chg|gst on|stamp duty|penalty)/.test(hay)) {
+    } else if (/(?:^|[^a-z])(commission\s+charges?|account\s+keeping|processing\s+fee|issue\s+of\s+micr|micr\s+c|nesl\s+charges?|ach\s+charges?|amc|atmcard\s*amc|atm\s*ann\.?\s*chrg|sms\s*alert|sms[_\s]*ch(?:gs?|rg)|folio\s*chg|gst\s+on|stamp\s+duty|penalty|bank\s+charges)(?:[^a-z]|$)/.test(hay)) {
       tx.category = "bank_fees"; tx.costNature = "fixed"; reason = "Bank charge / fee";
+    } else if (/(insurance|cholamandalam|\blic\b|bajaj allianz|hdfc ergo|icici lombard|star health|policy)/.test(hay)) {
+      tx.category = "insurance"; tx.costNature = "fixed"; reason = "Insurance premium";
     } else if (/(ccpmt|credit card|card bill)/.test(hay)) {
       tx.category = "utilities"; tx.costNature = "fixed"; reason = "Credit card bill payment";
     } else if (/(house rent|room rent|flat rent|pg rent|hostel fee|landlord|nobroker|society maint|maintenance)/.test(hay)) {
       tx.category = "housing"; tx.costNature = "fixed"; reason = "Housing / rent";
+    } else if (/(oil mills?|food prod|flour mil|swadeshi|enterpris|industr|bhandar|motors?|inw_clg|cheque clearing)/.test(hay) || tx.method === "Cheque") {
+      tx.category = "vendor_payment"; tx.costNature = "variable"; reason = "Supplier / cheque payment";
     } else if (/(gpayrechar|recharge|euronet|fibernet|broadband|electricity|electric bill|bescom|tata power|adani elec|water bill|gas bill|piped gas|indane|bharatgas|hp gas|amazonpayb|amazon pay|jio\b|airtel|bsnl|vi\b|vodafone)/.test(hay)) {
       tx.category = "utilities"; tx.costNature = "fixed"; reason = "Utility / recharge bill";
     } else if (/(hotstar|jiohotstar|netflix|spotify|youtube|apple\.com|playstore|google p|cosmofeed|creator|skillcou|astrotal|srimandir|dostt|virality|sbipmopad|bunch mi|frnd|prime video|adobe|chatgpt|openai|claude)/.test(hay)) {
@@ -5987,16 +6619,20 @@
 
     const sepLedgers = buildSeparateLedgersAiContext();
     const sysPrompt =
-      "You are LedgerFlow's financial transaction intelligence classifier. " +
+      "You are LedgerFlow's chartered-accountant-grade ledger & transaction classifier. " +
       "Analyze each bank transaction narration and output a JSON array matching the input idx values.\n" +
       "Valid category IDs: " + catList + "\n" +
-      (sepLedgers.length ? "USER SEPARATE LEDGERS (highest priority when narration/alias/notes/payee matches): " + JSON.stringify(sepLedgers) + "\n" : "") +
-      "Rules:\n" +
-      "- For each item return: {\"idx\": number, \"category\": string, \"costNature\": \"fixed\"|\"variable\", \"isSpecial\": boolean, \"cleanPayee\": string, \"ledgerId\": string, \"ledgerType\": \"drawings\"|\"person\"|\"none\", \"personName\": string, \"reason\": string}.\n" +
-      "- If the transaction belongs to one of USER SEPARATE LEDGERS (matching name, aliases, UPI/account number, or notes), set \"ledgerId\" to that ledger's exact id!\n" +
-      "- costNature=\"fixed\" for rent, EMIs, loans, SIPs, utilities, internet, insurance, subscriptions; \"variable\" for groceries, dining, shopping, fuel, one-offs, personal transfers.\n" +
-      "- ledgerType=\"drawings\" for ATM cash withdrawals, self transfers, or personal drawings; \"person\" (with clean personName) for named individuals/parties/clients; \"none\" for regular shops/bills.\n" +
-      "- isSpecial=true only for rare/one-off/large discretionary spikes (medical emergency, travel booking, appliance/electronics, wedding, repair), given bigExpenseMin=" + (state.settings.bigExpenseMin || 2500) + ".\n" +
+      (sepLedgers.length ? "EXISTING SEPARATE LEDGERS (ALWAYS reuse exact ledgerId when the transaction belongs to the same party, vendor, or accounting head — including truncated spellings, Mr/Mrs/Ms honorifics, or spacing differences!): " + JSON.stringify(sepLedgers) + "\n" : "") +
+      "CRITICAL ACCOUNTING RULES:\n" +
+      "- For each item return: {\"idx\": number, \"category\": string, \"costNature\": \"fixed\"|\"variable\", \"isSpecial\": boolean, \"cleanPayee\": string, \"ledgerId\": string, \"ledgerName\": string, \"ledgerType\": \"drawings\"|\"person\"|\"vendor\"|\"expense_head\"|\"income_head\"|\"none\", \"personName\": string, \"reason\": string}.\n" +
+      "- SINGLE CONSOLIDATED LEDGER RULE: Repeated transactions for the same party, vendor, or accounting head MUST map to the exact same canonical ledgerId/ledgerName so the Master Bank Ledger stays concise and consolidated (NEVER scatter truncated variants like 'B P OIL MILLS L' vs 'B P OIL MILLS LIMITED', 'JALAN FOOD PROD' vs 'JALAN FOOD PRODUCTS', 'Mr SHASHI KUMAR SINGH' vs 'SHASHI KUMAR SINGH', or 'SHREERAMPRASAD' vs 'SHREERAM PRASAD' across separate ledgers!).\n" +
+      "- NEVER create or match ledgers from bank branch boilerplate ('ATM SERVICE BRANCH', '/BRANCH :', 'ClgInwPr') or generic single-word surname fragments ('KUMAR A', 'SINGH').\n" +
+      "- NEVER leave bank charges, debit interest, commission charges, SMS charges, account keeping charges, processing fee, MICR charges, cheques, or named suppliers unassigned — map them to clean single accounting heads (e.g. ledgerName='Debit Interest', ledgerType='expense_head', category='bank_interest'; ledgerName='Bank Charges & Commission', ledgerType='expense_head', category='bank_fees'; suppliers -> ledgerType='vendor', category='vendor_payment').\n" +
+      "- Customer UPI/NEFT credits are category='business_receipts' (NOT 'refund' — use 'refund' strictly for reversals/cashback/refunds!).\n" +
+      "- Extract true beneficiary from 'TRANSFER TO <acct> <party>' or 'CENTRE INW_CLG : <party>' narrations.\n" +
+      "- costNature='fixed' for rent, EMIs, loans, SIPs, utilities, internet, insurance, bank interest, bank fees, subscriptions; 'variable' for groceries, dining, shopping, fuel, suppliers, one-offs, personal transfers.\n" +
+      "- ledgerType='drawings' for ATM cash withdrawals, self transfers, or personal drawings (NOT 'ATM SERVICE BRANCH' bank footer!).\n" +
+      "- isSpecial=true only for rare/one-off/large discretionary spikes, given bigExpenseMin=" + (state.settings.bigExpenseMin || 2500) + ".\n" +
       (aiCfg.customPrompt ? "- USER CUSTOM RULES (highest priority): " + aiCfg.customPrompt + "\n" : "") +
       "Return ONLY valid JSON array (no markdown outside JSON).";
 
@@ -6461,15 +7097,22 @@
           tx.payee = String(r.cleanPayee).trim().slice(0, 60);
         }
         if (!tx.manualLedgerLock) {
-          if (r.ledgerId && getLedger(r.ledgerId)) {
+          if (r.ledgerId && getLedger(r.ledgerId) && !isToxicOrBoilerplateLedgerName(getLedger(r.ledgerId).name)) {
             const matchedL = getLedger(r.ledgerId);
             tx.ledgerId = matchedL.id;
             if (matchedL.type !== "drawings") tx.keepSeparateLedger = true;
           } else if (r.ledgerType === "drawings") {
             tx.ledgerId = "led_drawings";
-          } else if (r.ledgerType === "person" && r.personName && String(r.personName).trim().length >= 2) {
-            const led = findOrCreateLedger(String(r.personName).trim(), "person");
-            if (led) tx.ledgerId = led.id;
+          } else {
+            const candidateName = String(r.ledgerName || r.personName || "").trim();
+            const candidateType = ["person", "vendor", "expense_head", "income_head", "other"].includes(r.ledgerType) ? r.ledgerType : "person";
+            if (candidateName.length >= 3 && !isToxicOrBoilerplateLedgerName(candidateName)) {
+              const led = findOrCreateLedger(candidateName, candidateType);
+              if (led) {
+                tx.ledgerId = led.id;
+                if (candidateType !== "person") tx.keepSeparateLedger = true;
+              }
+            }
           }
         }
         tx.aiConfidence = 0.95;
@@ -8769,10 +9412,23 @@
       const baseName = bank ? `${bank} ${accObj.name}` : accObj.name;
       titleText = last4 ? `${baseName} A/c(${last4})` : baseName;
     } else {
-      titleText = "Bank Ledger — All Bank Accounts";
+      titleText = "Master Bank Ledger — All Bank Accounts";
     }
-    if (ctx.label && ctx.label !== "All Time") {
-      titleText += ` (${ctx.label})`;
+    // Use actual entry date span when period label is All Time or missing
+    let rangeLabel = ctx.label && ctx.label !== "All Time" ? ctx.label : "";
+    if (!rangeLabel && Array.isArray(ctx.inRange) && ctx.inRange.length) {
+      const firstD = new Date(ctx.inRange[0].date);
+      const lastD = new Date(ctx.inRange[ctx.inRange.length - 1].date);
+      if (!isNaN(firstD) && !isNaN(lastD)) {
+        rangeLabel = `${firstD.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" })} – ${lastD.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" })}`;
+      }
+    }
+    if (rangeLabel) {
+      titleText += ` (${rangeLabel})`;
+    }
+    const isConsolidatedSheet = !ctx.activeLed && ctx.displayMode !== "detailed";
+    if (isConsolidatedSheet) {
+      titleText += " [Consolidated]";
     }
 
     const leftMain = [];
@@ -8781,30 +9437,68 @@
     const rightClosing = [];
 
     if (ctx.openingBal > 0.009 && !ctx.activeLed) {
-      leftMain.push({ label: "To Bal b/d", amount: Number(ctx.openingBal.toFixed(2)) });
+      leftMain.push({ label: "To Bal b/d (Opening)", amount: Number(ctx.openingBal.toFixed(2)) });
     }
-    if (ctx.consolidatedDrawingsDr.length) {
+    if (ctx.consolidatedDrawingsDr && ctx.consolidatedDrawingsDr.length) {
       const sumDr = ctx.consolidatedDrawingsDr.reduce((s, x) => s + x.amt, 0);
-      leftMain.push({ label: "To Drawings", amount: Number(sumDr.toFixed(2)) });
+      leftMain.push({ label: `To Drawings (${ctx.consolidatedDrawingsDr.length})`, amount: Number(sumDr.toFixed(2)) });
     }
-    for (const item of ctx.drRows) {
-      const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Receipt";
-      leftMain.push({ label: `To ${pName}`, amount: Number(item.amt.toFixed(2)) });
+    if (isConsolidatedSheet && Array.isArray(ctx.drGroups)) {
+      for (const g of ctx.drGroups) {
+        const cntSuffix = g.items.length > 1 ? ` (${g.items.length} entries)` : "";
+        leftMain.push({ label: `To ${g.label}${cntSuffix}`, amount: Number(g.total.toFixed(2)) });
+      }
+    } else if (isConsolidatedSheet) {
+      const gMap = new Map();
+      for (const item of ctx.drRows) {
+        const led = getLedger(item.tx.ledgerId);
+        const key = led ? ("led:" + led.id) : ("p:" + compactCanonicalKey(item.tx.payee || "Receipt"));
+        const name = led ? led.name : (extractCanonicalPartyOrHead(item.tx.payee, item.tx.rawNarration || item.tx.notes || "", "income").name || "Receipt");
+        if (!gMap.has(key)) gMap.set(key, { name, total: 0, count: 0 });
+        const gg = gMap.get(key); gg.total += item.amt; gg.count++;
+      }
+      Array.from(gMap.values()).sort((a, b) => b.total - a.total).forEach((g) => {
+        leftMain.push({ label: `To ${g.name}${g.count > 1 ? ` (${g.count} entries)` : ""}`, amount: Number(g.total.toFixed(2)) });
+      });
+    } else {
+      for (const item of ctx.drRows) {
+        const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Receipt";
+        leftMain.push({ label: `To ${pName}`, amount: Number(item.amt.toFixed(2)) });
+      }
     }
     if (ctx.closingBal < -0.009 && !ctx.activeLed) {
-      leftClosing.push({ label: "To bal c/d", amount: Number(Math.abs(ctx.closingBal).toFixed(2)) });
+      leftClosing.push({ label: "To bal c/d (Overdraft)", amount: Number(Math.abs(ctx.closingBal).toFixed(2)) });
     }
 
     if (ctx.openingBal < -0.009 && !ctx.activeLed) {
       rightMain.push({ label: "By Bal b/d (Overdraft)", amount: Number(Math.abs(ctx.openingBal).toFixed(2)) });
     }
-    if (ctx.consolidatedDrawingsCr.length) {
+    if (ctx.consolidatedDrawingsCr && ctx.consolidatedDrawingsCr.length) {
       const sumCr = ctx.consolidatedDrawingsCr.reduce((s, x) => s + x.amt, 0);
-      rightMain.push({ label: "By Drawings", amount: Number(sumCr.toFixed(2)) });
+      rightMain.push({ label: `By Drawings (${ctx.consolidatedDrawingsCr.length})`, amount: Number(sumCr.toFixed(2)) });
     }
-    for (const item of ctx.crRows) {
-      const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Payment";
-      rightMain.push({ label: `By ${pName}`, amount: Number(item.amt.toFixed(2)) });
+    if (isConsolidatedSheet && Array.isArray(ctx.crGroups)) {
+      for (const g of ctx.crGroups) {
+        const cntSuffix = g.items.length > 1 ? ` (${g.items.length} entries)` : "";
+        rightMain.push({ label: `By ${g.label}${cntSuffix}`, amount: Number(g.total.toFixed(2)) });
+      }
+    } else if (isConsolidatedSheet) {
+      const gMap = new Map();
+      for (const item of ctx.crRows) {
+        const led = getLedger(item.tx.ledgerId);
+        const key = led ? ("led:" + led.id) : ("p:" + compactCanonicalKey(item.tx.payee || "Payment"));
+        const name = led ? led.name : (extractCanonicalPartyOrHead(item.tx.payee, item.tx.rawNarration || item.tx.notes || "", "expense").name || "Payment");
+        if (!gMap.has(key)) gMap.set(key, { name, total: 0, count: 0 });
+        const gg = gMap.get(key); gg.total += item.amt; gg.count++;
+      }
+      Array.from(gMap.values()).sort((a, b) => b.total - a.total).forEach((g) => {
+        rightMain.push({ label: `By ${g.name}${g.count > 1 ? ` (${g.count} entries)` : ""}`, amount: Number(g.total.toFixed(2)) });
+      });
+    } else {
+      for (const item of ctx.crRows) {
+        const pName = String(item.tx.payee || "").trim() || getCat(item.tx.category).name || "Payment";
+        rightMain.push({ label: `By ${pName}`, amount: Number(item.amt.toFixed(2)) });
+      }
     }
     if (ctx.closingBal > 0.009 && !ctx.activeLed) {
       rightClosing.push({ label: "By bal c/d", amount: Number(ctx.closingBal.toFixed(2)) });
@@ -8821,15 +9515,15 @@
     const sheet1Rows = [
       [{ v: titleText, s: 1 }, { s: 1 }, { s: 1 }, { s: 1 }],
       [
-        { v: "Particulars", s: 2 },
+        { v: "Particulars (Dr. Side)", s: 2 },
         { v: `Amount (${curSym})`, s: 2 },
-        { v: "Particulars", s: 2 },
+        { v: "Particulars (Cr. Side)", s: 2 },
         { v: `Amount (${curSym})`, s: 2 }
       ]
     ];
 
-    let maxLeftLen = 18;
-    let maxRightLen = 18;
+    let maxLeftLen = 22;
+    let maxRightLen = 22;
     for (let i = 0; i < bodyCount; i++) {
       const l = leftGrid[i];
       const r = rightGrid[i];
@@ -8847,12 +9541,89 @@
     const leftTotalVal = Number((ctx.activeLed ? ctx.drTxSum : ctx.balancedTotal).toFixed(2));
     const rightTotalVal = Number((ctx.activeLed ? ctx.crTxSum : ctx.balancedTotal).toFixed(2));
     sheet1Rows.push([
-      { s: 5 },
+      { v: "Total", s: 5 },
       { f: `SUM(B3:B${lastBodyRow})`, v: leftTotalVal, s: 6 },
-      { s: 5 },
+      { v: "Total", s: 5 },
       { f: `SUM(D3:D${lastBodyRow})`, v: rightTotalVal, s: 6 }
     ]);
 
+    // Sheet 2: All Ledgers Schedule / Trial Summary
+    const ledSummaryMap = new Map();
+    for (const l of state.ledgers || []) {
+      ledSummaryMap.set(l.id, {
+        name: l.name,
+        type: LEDGER_TYPE_LABELS[l.type] || l.type || "Other",
+        count: 0, dr: 0, cr: 0,
+        aliases: Array.isArray(l.aliases) ? l.aliases.join(", ") : "",
+        notes: l.notes || ""
+      });
+    }
+    let unassignedDr = 0, unassignedCr = 0, unassignedCnt = 0;
+    for (const t of ctx.inRange || []) {
+      const inf = ctx.isRowInflow(t);
+      const amt = txBaseAmount(t);
+      if (t.ledgerId && ledSummaryMap.has(t.ledgerId)) {
+        const entry = ledSummaryMap.get(t.ledgerId);
+        entry.count++;
+        if (inf) entry.dr += amt; else entry.cr += amt;
+      } else {
+        unassignedCnt++;
+        if (inf) unassignedDr += amt; else unassignedCr += amt;
+      }
+    }
+    const allLedSummaryRows = [
+      [
+        { v: "Ledger Account Name", s: 7 },
+        { v: "Type", s: 7 },
+        { v: "Entries", s: 7 },
+        { v: `Dr. Inflows (${curSym})`, s: 7 },
+        { v: `Cr. Outflows (${curSym})`, s: 7 },
+        { v: `Net Balance (${curSym})`, s: 7 },
+        { v: "AI Keywords / Aliases", s: 7 },
+        { v: "Notes", s: 7 }
+      ]
+    ];
+    let sumLedDr = 0, sumLedCr = 0, sumLedCnt = 0;
+    const activeLedList = Array.from(ledSummaryMap.values()).filter((x) => x.count > 0).sort((a, b) => (b.dr + b.cr) - (a.dr + a.cr));
+    for (const x of activeLedList) {
+      sumLedDr += x.dr; sumLedCr += x.cr; sumLedCnt += x.count;
+      allLedSummaryRows.push([
+        { v: x.name, s: 8 },
+        { v: x.type, s: 8 },
+        { v: x.count, t: "n", s: 8 },
+        { v: Number(x.dr.toFixed(2)), t: "n", s: 9 },
+        { v: Number(x.cr.toFixed(2)), t: "n", s: 9 },
+        { v: Number((x.dr - x.cr).toFixed(2)), t: "n", s: 9 },
+        { v: x.aliases, s: 8 },
+        { v: x.notes, s: 8 }
+      ]);
+    }
+    if (unassignedCnt > 0) {
+      sumLedDr += unassignedDr; sumLedCr += unassignedCr; sumLedCnt += unassignedCnt;
+      allLedSummaryRows.push([
+        { v: "(Unassigned / Bank General)", s: 8 },
+        { v: "General", s: 8 },
+        { v: unassignedCnt, t: "n", s: 8 },
+        { v: Number(unassignedDr.toFixed(2)), t: "n", s: 9 },
+        { v: Number(unassignedCr.toFixed(2)), t: "n", s: 9 },
+        { v: Number((unassignedDr - unassignedCr).toFixed(2)), t: "n", s: 9 },
+        { v: "", s: 8 },
+        { v: "Entries without a Separate Ledger", s: 8 }
+      ]);
+    }
+    const sumLastRow = Math.max(2, allLedSummaryRows.length);
+    allLedSummaryRows.push([
+      { v: "TOTAL", s: 5 },
+      { s: 5 },
+      { f: `SUM(C2:C${sumLastRow})`, v: sumLedCnt, s: 5 },
+      { f: `SUM(D2:D${sumLastRow})`, v: Number(sumLedDr.toFixed(2)), s: 6 },
+      { f: `SUM(E2:E${sumLastRow})`, v: Number(sumLedCr.toFixed(2)), s: 6 },
+      { f: `SUM(F2:F${sumLastRow})`, v: Number((sumLedDr - sumLedCr).toFixed(2)), s: 6 },
+      { s: 5 },
+      { s: 5 }
+    ]);
+
+    // Sheet 3: Full Line-by-Line Detailed Audit Trail
     const detailRows = [
       [
         { v: "Date", s: 7 },
@@ -8888,13 +9659,20 @@
         name: "Ledger",
         rows: sheet1Rows,
         merges: ["A1:D1"],
-        colWidths: [Math.min(46, Math.max(24, maxLeftLen + 4)), 19, Math.min(46, Math.max(24, maxRightLen + 4)), 19],
+        colWidths: [Math.min(48, Math.max(26, maxLeftLen + 4)), 19, Math.min(48, Math.max(26, maxRightLen + 4)), 19],
         rowHeights: { 1: 24, 2: 22 }
+      },
+      {
+        name: "All Ledgers",
+        rows: allLedSummaryRows,
+        colWidths: [34, 18, 10, 18, 18, 18, 28, 28],
+        rowHeights: { 1: 22 },
+        landscape: true
       },
       {
         name: "Detailed Entries",
         rows: detailRows,
-        colWidths: [13, 7, 34, 22, 20, 14, 18, 16, 16],
+        colWidths: [13, 7, 34, 26, 22, 14, 18, 16, 16],
         rowHeights: { 1: 22 },
         landscape: true
       }
@@ -8930,9 +9708,10 @@
       { label: "Toggle Privacy Blur Mode", hint: "Shortcut: P", fn: () => togglePrivacyMode() },
       { label: "Import Bank Excel / CSV Statement", hint: "Importer", fn: () => openStatementModal() },
       { label: "Go to Overview Dashboard", hint: "View", fn: () => switchView("overview") },
-      { label: "Go to Master Bank & Party Ledgers (Dr/Cr)", hint: "View", fn: () => { ledgerSubView = "bank"; switchView("ledgers"); } },
+      { label: "Go to Master Bank Ledger (Consolidated T-Account)", hint: "View", fn: () => { ledgerSubView = "bank"; switchView("ledgers"); } },
+      { label: "Go to All Ledgers (Dedicated Directory)", hint: "View", fn: () => { ledgerSubView = "directory"; switchView("all_ledgers"); } },
       { label: "Go to Summary of All Bank Ledgers", hint: "View", fn: () => { ledgerSubView = "banks_summary"; switchView("ledgers"); } },
-      { label: "Go to All Party Ledgers Directory", hint: "View", fn: () => { ledgerSubView = "directory"; switchView("ledgers"); } },
+      { label: "Smart Consolidate & Repair Ledgers", hint: "AI Fix", fn: () => { const r = smartRepairAndConsolidateLedgers(); saveState(); updateSidebarMeta(); switchView(currentView); toast(`Consolidated: ${r.mergedLedgers} merged, ${r.repairedPoisoned} fixed, ${r.assignedCount} assigned.`); } },
       { label: "Create New Separate Ledger", hint: "Action", fn: () => openLedgerModal() },
       { label: "Go to Monthly Intelligence (Fixed/Variable, Petty/Big, Trends)", hint: "View", fn: () => switchView("monthly") },
       { label: "Go to Transactions Ledger", hint: "View", fn: () => switchView("transactions") },
